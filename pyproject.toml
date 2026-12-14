@@ -1,0 +1,71 @@
+[build-system]
+build-backend = "hatchling.build"
+requires = ["hatchling"]
+
+[project]
+name = "mlflow-pymc"
+version = "0.0.1"
+description = "MLflow autologging for PyMC models"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { file = "LICENSE" }
+maintainers = [{ name = "PyMC Developers" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "License :: OSI Approved :: Apache Software License",
+    "Intended Audience :: Science/Research",
+    "Topic :: Scientific/Engineering :: Mathematics",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    # Wide window on purpose: only stable public surfaces are used
+    # (pm.Model, pm.sample callbacks, ArviZ DataTree), so breakage is
+    # caught in CI against both ends of the range instead of blocked
+    # by a hard upper cap.
+    "pymc>=5.18",
+    "arviz",
+    "mlflow",
+]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mlflow_pymc"]
+
+[tool.ruff]
+src = ["src"]
+# Temporary: the code carried over from pymc_marketing/mlflow.py (and its
+# tests) predates this lint config and is renamed/ported in a later PR;
+# the excludes go away with that rename.
+extend-exclude = ["pymc_marketing", "tests/test_mlflow.py"]
+
+[tool.ruff.lint]
+select = [
+    "E",  # pycodestyle errors
+    "F",  # pyflakes
+    "I",  # isort
+    "UP", # pyupgrade
+    "W",  # pycodestyle warnings
+]
+[tool.ruff.lint.pycodestyle]
+max-line-length = 88
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"] # Use of assert
+
+[tool.pytest.ini_options]
+testpaths = "tests"
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+]
