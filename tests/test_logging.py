@@ -18,6 +18,7 @@ from collections import namedtuple
 from importlib import metadata
 from pathlib import Path
 
+import arviz as az
 import graphviz
 import mlflow
 import mlflow.artifacts
@@ -34,6 +35,7 @@ from mlflow.data.schema import TensorDatasetSchema
 import mlflow_pymc
 from mlflow_pymc import (
     log_arviz_summary,
+    log_convergence_metrics,
     log_inference_data,
     log_likelihood_type,
     log_metadata,
@@ -674,3 +676,158 @@ def test_log_versions_logs_only_installed_idata_backends(monkeypatch) -> None:
     assert params["netcdf4_version"] == "1.7.2"
     assert params["h5netcdf_version"] == real_version("h5netcdf")
     assert "zarr_version" not in params
+
+
+@pytest.fixture(scope="function")
+def separated_chains_idata() -> xr.DataTree:
+    """A four-chain trace whose later chains sit far from the first.
+
+    The offsets make the R-hat of the shared variables large while the
+    draws stay seeded and cheap, so the logged metrics can be checked
+    against a trace that was built to fail convergence.
+    """
+    chains = 4
+    draws = 100
+    offset = np.arange(chains)[:, None] * 50.0
+    posterior = xr.Dataset(
+        data_vars={
+            "mu": (("chain", "draw"), rng.normal(size=(chains, draws)) + offset),
+            "sigma": (("chain", "draw"), np.exp(rng.normal(size=(chains, draws)))),
+        },
+        coords={"chain": np.arange(chains), "draw": np.arange(draws)},
+    )
+    return xr.DataTree.from_dict({"/posterior": posterior})
+
+
+def direct_convergence_metrics(idata: xr.DataTree) -> dict[str, float]:
+    """The metric values as the direct ArviZ diagnostics compute them."""
+    posterior = idata["posterior"].dataset
+    return {
+        "rhat_max": float(az.rhat(posterior, method="rank").to_dataarray().max()),
+        "ess_bulk_min": float(az.ess(posterior, method="bulk").to_dataarray().min()),
+        "ess_tail_min": float(az.ess(posterior, method="tail").to_dataarray().min()),
+    }
+
+
+def test_log_convergence_metrics(separated_chains_idata) -> None:
+    # The offset chains guarantee a bad R-hat, so a wiring mistake that
+    # logged the wrong metric or an empty summary cannot pass silently.
+    direct = direct_convergence_metrics(separated_chains_idata)
+    assert direct["rhat_max"] > 1.5
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence")
+    with mlflow.start_run() as run:
+        log_convergence_metrics(separated_chains_idata)
+
+    metrics = get_run_data(run.info.run_id).metrics
+
+    assert metrics == direct
+    # The direct values also agree with the raw summary table, which
+    # needs the string "none": round_to=None falls back to rcParams.
+    df_summary = az.summary(separated_chains_idata, round_to="none")
+    assert metrics["rhat_max"] == df_summary["r_hat"].max()
+    assert metrics["ess_bulk_min"] == df_summary["ess_bulk"].min()
+    assert metrics["ess_tail_min"] == df_summary["ess_tail"].min()
+
+
+def test_log_convergence_metrics_single_chain_skips_nan() -> None:
+    """ArviZ reports NaN ``r_hat`` for a single chain; the metric is skipped."""
+    posterior = xr.Dataset(
+        {"mu": (("chain", "draw"), rng.normal(size=(1, 50)))},
+        coords={"chain": [0], "draw": np.arange(50)},
+    )
+    idata = xr.DataTree.from_dict({"/posterior": posterior})
+    assert np.isnan(az.rhat(posterior, method="rank").to_dataarray()).all()
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence-single-chain")
+    with mlflow.start_run() as run:
+        log_convergence_metrics(idata)
+
+    metrics = get_run_data(run.info.run_id).metrics
+
+    assert "rhat_max" not in metrics
+    assert "ess_bulk_min" in metrics
+    assert "ess_tail_min" in metrics
+
+
+@pytest.mark.parametrize(
+    "diagnostics, expected",
+    [
+        pytest.param(
+            (
+                # An infinite R-hat makes `rhat_max` itself infinite.
+                xr.Dataset({"mu": np.inf, "sigma": 1.01}),
+                # A NaN entry does not stop the finite minimum.
+                xr.Dataset({"mu": np.nan, "sigma": 400.0}),
+                xr.Dataset({"mu": 300.0, "sigma": 250.0}),
+            ),
+            {"ess_bulk_min": 400.0, "ess_tail_min": 250.0},
+            id="inf-max-skipped",
+        ),
+        pytest.param(
+            (
+                xr.Dataset({"mu": np.nan}),
+                xr.Dataset({"mu": np.inf}),
+                xr.Dataset({"mu": np.nan}),
+            ),
+            {},
+            id="all-non-finite",
+        ),
+    ],
+)
+def test_log_convergence_metrics_skips_nonfinite(mocker, diagnostics, expected) -> None:
+    """NaN and inf never reach the tracking store, the finite ones do."""
+    rhat_ds, ess_bulk_ds, ess_tail_ds = diagnostics
+    mocker.patch("mlflow_pymc.logging.az.rhat", return_value=rhat_ds)
+    # az.ess is called for bulk and then tail, in that order.
+    mocker.patch("mlflow_pymc.logging.az.ess", side_effect=[ess_bulk_ds, ess_tail_ds])
+    idata = xr.DataTree.from_dict(
+        {"/posterior": xr.Dataset({"mu": (("chain", "draw"), np.zeros((1, 1)))})}
+    )
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence-nonfinite")
+    with mlflow.start_run() as run:
+        log_convergence_metrics(idata)
+
+    assert get_run_data(run.info.run_id).metrics == expected
+
+
+def test_arviz_summary_logs_convergence_metrics(mock_idata) -> None:
+    """The metrics alongside the artifact are the direct-computation values."""
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-summary-metrics")
+    with mlflow.start_run() as run:
+        log_arviz_summary(mock_idata, "summary.html")
+
+    metrics = get_run_data(run.info.run_id).metrics
+
+    assert metrics == direct_convergence_metrics(mock_idata)
+    assert get_run_data(run.info.run_id).artifacts == ["summary.html"]
+
+
+def test_convergence_metrics_identical_across_paths(separated_chains_idata) -> None:
+    """The standalone helper and the alongside-artifact path agree exactly.
+
+    One computation backs each metric name, so a run whose summary
+    artifact carries the metrics and one that logs them standalone end
+    up with the same numbers, on a trace built to fail convergence.
+    """
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence-identical")
+    with mlflow.start_run() as standalone:
+        log_convergence_metrics(separated_chains_idata)
+    with mlflow.start_run() as alongside:
+        log_arviz_summary(separated_chains_idata, "summary.html")
+
+    standalone_metrics = get_run_data(standalone.info.run_id).metrics
+    alongside_metrics = get_run_data(alongside.info.run_id).metrics
+
+    assert standalone_metrics == alongside_metrics
+    assert standalone_metrics == direct_convergence_metrics(separated_chains_idata)
+
+
+def test_arviz_summary_convergence_metrics_opt_out(mock_idata) -> None:
+    mlflow.set_experiment("mlflow-pymc-test-suite-summary-no-metrics")
+    with mlflow.start_run() as run:
+        log_arviz_summary(mock_idata, "summary.html", convergence_metrics=False)
+
+    assert get_run_data(run.info.run_id).metrics == {}

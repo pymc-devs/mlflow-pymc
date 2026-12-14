@@ -39,6 +39,9 @@ With `mlflow_pymc.autolog()` in effect, each `pm.sample()` call records:
 - **Model information**: the model graph, the model type, and the data the
   model was built from.
 - **Sampler diagnostics**: total divergences, sampling time, time per draw.
+- **Convergence metrics**: `rhat_max`, `ess_bulk_min`, and `ess_tail_min`
+  from the ArviZ summary, so runs can be sorted and filtered by
+  convergence in the MLflow UI.
 - **An ArviZ summary**: `summary.html` with `r_hat` and per-variable stats.
 - **The full posterior**: the `InferenceData` object as a NetCDF artifact.
 - **Failures**: if sampling raises, the traceback is logged as an artifact

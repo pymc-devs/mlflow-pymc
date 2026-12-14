@@ -18,6 +18,7 @@ from mlflow_pymc.idata import load_idata, save_idata
 from mlflow_pymc.logging import (
     DataTreeDataset,
     log_arviz_summary,
+    log_convergence_metrics,
     log_inference_data,
     log_likelihood_type,
     log_metadata,
@@ -36,6 +37,7 @@ __all__ = [
     "create_nutpie_log_callback",
     "load_idata",
     "log_arviz_summary",
+    "log_convergence_metrics",
     "log_inference_data",
     "log_likelihood_type",
     "log_metadata",

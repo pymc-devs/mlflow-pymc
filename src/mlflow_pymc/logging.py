@@ -26,6 +26,8 @@ used in the model, and DataTree objects:
 - :func:`log_model_derived_info`: Log types of parameters, coords, model graph, etc.
 - :func:`log_sample_diagnostics`: Log information derived from the DataTree object.
 - :func:`log_arviz_summary`: Log table of summary statistics about estimated parameters
+- :func:`log_convergence_metrics`: Log run-level convergence metrics computed
+  directly with the ArviZ r-hat and ESS diagnostics
 - :func:`log_metadata`: Log the metadata of the data used in the model.
 - :func:`log_inference_data`: Log the DataTree as ``idata.nc`` or ``idata.zarr``.
 
@@ -97,6 +99,86 @@ if version.parse(mlflow.__version__) < version.parse("2.11.0"):
 _IDATA_BACKENDS = ("zarr", "netCDF4", "h5netcdf")
 
 
+def _convergence_metrics_values(
+    idata: xr.DataTree, var_names: list[str] | None = None
+) -> dict[str, float]:
+    """Compute the run-level convergence metric values from the trace.
+
+    The values come from three direct ArviZ calls (``az.rhat`` with
+    ``method="rank"``, ``az.ess`` with ``method="bulk"`` and
+    ``method="tail"``) reduced over the posterior data variables, not
+    from ``az.summary``. The summary's default presentation rounds —
+    effective sample sizes are rounded down to integers and ``r_hat``
+    follows ``rcParams["stats.round_to"]`` — and its raw numbers only
+    appear with ``round_to="none"`` (a string; ``round_to=None`` falls
+    back to rcParams), so reading the metrics off the table would mix
+    rounded and unrounded numbers. The direct calls also skip building
+    the full table, which the extremes do not need.
+
+    A metric whose extreme is not finite (NaN ``r_hat`` for a single
+    chain, for instance) is left out of the result instead of logged.
+
+    Raises
+    ------
+    KeyError
+        If ``idata`` does not contain the group posterior.
+    """
+    if "posterior" not in idata:
+        raise KeyError("DataTree object does not contain the group posterior.")
+
+    posterior = idata["posterior"].dataset
+    datasets = {
+        "rhat_max": az.rhat(posterior, var_names=var_names, method="rank"),
+        "ess_bulk_min": az.ess(posterior, var_names=var_names, method="bulk"),
+        "ess_tail_min": az.ess(posterior, var_names=var_names, method="tail"),
+    }
+
+    metrics = {}
+    for name, dataset in datasets.items():
+        how = "max" if name == "rhat_max" else "min"
+        value = float(getattr(dataset.to_dataarray(), how)())
+        if np.isfinite(value):
+            metrics[name] = value
+    return metrics
+
+
+def log_convergence_metrics(
+    idata: xr.DataTree,
+    var_names: list[str] | None = None,
+) -> None:
+    """Log run-level convergence metrics to MLflow.
+
+    Logs ``rhat_max`` (the maximum R-hat across parameters),
+    ``ess_bulk_min`` (the minimum bulk effective sample size) and
+    ``ess_tail_min`` (the minimum tail effective sample size) as MLflow
+    metrics, so runs can be sorted and filtered by convergence in the
+    MLflow UI. The values are computed directly from the trace with the
+    ArviZ diagnostics (``az.rhat(method="rank")``,
+    ``az.ess(method="bulk")``, ``az.ess(method="tail")``), not read off
+    ``az.summary``, whose default presentation rounds: this way every
+    path that logs these metric names logs the same unrounded numbers.
+    :func:`log_arviz_summary` logs them alongside the summary artifact
+    by default, from this same computation.
+
+    A non-finite value is not logged instead of raising, so a metric
+    that is undefined for the trace at hand (NaN ``r_hat`` for a single
+    chain, for instance) never fails a finished run.
+
+    Parameters
+    ----------
+    idata : xr.DataTree
+        The DataTree object returned by the sampling method. Its
+        ``posterior`` group provides the draws.
+    var_names : list[str], optional
+        The names of the variables to include, as in ``az.summary``.
+        Default is all the variables in the posterior group.
+
+    """
+    metrics = _convergence_metrics_values(idata, var_names)
+    if metrics:
+        mlflow.log_metrics(metrics)
+
+
 def _artifact_file_name(path: str | Path) -> str:
     """Return the file name in ``path``, which a logger uses as the artifact name."""
     name = Path(path).name
@@ -109,9 +191,17 @@ def log_arviz_summary(
     idata: xr.DataTree,
     path: str | Path,
     var_names: list[str] | None = None,
+    convergence_metrics: bool = True,
     **summary_kwargs,
 ) -> None:
     """Log the ArviZ summary as an artifact on MLflow.
+
+    The summary table is rendered from ``az.summary``. The run-level
+    convergence metrics (``rhat_max``, ``ess_bulk_min``,
+    ``ess_tail_min``) logged alongside it come from the same direct
+    ArviZ computation as :func:`log_convergence_metrics` — not from the
+    summary table, whose default presentation rounds — unless
+    ``convergence_metrics=False``.
 
     The HTML file is written to a temporary directory that is removed afterwards,
     also when the upload fails, so nothing is left in the working directory.
@@ -126,6 +216,9 @@ def log_arviz_summary(
     var_names : list[str], optional
         The names of the variables to include in the summary. Default is
         all the variables in the DataTree object.
+    convergence_metrics : bool, optional
+        Whether to also log the convergence metrics computed directly
+        from the trace. Default is True.
     summary_kwargs : dict
         Additional keyword arguments to pass to `az.summary`.
 
@@ -141,6 +234,10 @@ def log_arviz_summary(
         tmp_path = Path(tmp_dir) / name
         df_summary.to_html(tmp_path)
         mlflow.log_artifact(str(tmp_path))
+    if convergence_metrics:
+        metrics = _convergence_metrics_values(idata, var_names)
+        if metrics:
+            mlflow.log_metrics(metrics)
 
 
 def _schema_dtype(dtype: np.dtype) -> np.dtype:
