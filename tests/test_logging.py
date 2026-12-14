@@ -18,6 +18,7 @@ from collections import namedtuple
 from importlib import metadata
 from pathlib import Path
 
+import arviz as az
 import graphviz
 import mlflow
 import mlflow.artifacts
@@ -34,6 +35,7 @@ from mlflow.data.schema import TensorDatasetSchema
 import mlflow_pymc
 from mlflow_pymc import (
     log_arviz_summary,
+    log_convergence_metrics,
     log_inference_data,
     log_likelihood_type,
     log_metadata,
@@ -674,3 +676,127 @@ def test_log_versions_logs_only_installed_idata_backends(monkeypatch) -> None:
     assert params["netcdf4_version"] == "1.7.2"
     assert params["h5netcdf_version"] == real_version("h5netcdf")
     assert "zarr_version" not in params
+
+
+@pytest.fixture(scope="function")
+def separated_chains_idata() -> xr.DataTree:
+    """A four-chain trace whose later chains sit far from the first.
+
+    The offsets make the R-hat of the shared variables large while the
+    draws stay seeded and cheap, so the logged metrics can be checked
+    against a trace that was built to fail convergence.
+    """
+    chains = 4
+    draws = 100
+    offset = np.arange(chains)[:, None] * 50.0
+    posterior = xr.Dataset(
+        data_vars={
+            "mu": (("chain", "draw"), rng.normal(size=(chains, draws)) + offset),
+            "sigma": (("chain", "draw"), np.exp(rng.normal(size=(chains, draws)))),
+        },
+        coords={"chain": np.arange(chains), "draw": np.arange(draws)},
+    )
+    return xr.DataTree.from_dict({"/posterior": posterior})
+
+
+def test_log_convergence_metrics(separated_chains_idata) -> None:
+    df_summary = az.summary(separated_chains_idata)
+    # The offset chains guarantee a bad R-hat, so a wiring mistake that
+    # logged the wrong column or an empty summary cannot pass silently.
+    assert df_summary["r_hat"].max() > 1.5
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence")
+    with mlflow.start_run() as run:
+        log_convergence_metrics(separated_chains_idata)
+
+    metrics = get_run_data(run.info.run_id).metrics
+
+    assert metrics["rhat_max"] == df_summary["r_hat"].max()
+    assert metrics["ess_bulk_min"] == df_summary["ess_bulk"].min()
+    assert metrics["ess_tail_min"] == df_summary["ess_tail"].min()
+
+
+def test_log_convergence_metrics_single_chain_skips_nan() -> None:
+    """ArviZ reports NaN ``r_hat`` for a single chain; the metric is skipped."""
+    posterior = xr.Dataset(
+        {"mu": (("chain", "draw"), rng.normal(size=(1, 50)))},
+        coords={"chain": [0], "draw": np.arange(50)},
+    )
+    idata = xr.DataTree.from_dict({"/posterior": posterior})
+    assert np.isnan(az.summary(idata)["r_hat"]).all()
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence-single-chain")
+    with mlflow.start_run() as run:
+        log_convergence_metrics(idata)
+
+    metrics = get_run_data(run.info.run_id).metrics
+
+    assert "rhat_max" not in metrics
+    assert "ess_bulk_min" in metrics
+    assert "ess_tail_min" in metrics
+
+
+@pytest.mark.parametrize(
+    "df_summary, expected",
+    [
+        pytest.param(
+            pd.DataFrame(
+                {
+                    # An infinite R-hat makes `rhat_max` itself infinite.
+                    "r_hat": [np.inf, 1.01],
+                    # A NaN entry does not stop the finite minimum.
+                    "ess_bulk": [np.nan, 400.0],
+                    "ess_tail": [300.0, 250.0],
+                },
+                index=["mu", "sigma"],
+            ),
+            {"ess_bulk_min": 400.0, "ess_tail_min": 250.0},
+            id="inf-max-skipped",
+        ),
+        pytest.param(
+            pd.DataFrame(
+                {
+                    "r_hat": [np.nan],
+                    "ess_bulk": [np.inf],
+                    "ess_tail": [np.nan],
+                },
+                index=["mu"],
+            ),
+            {},
+            id="all-non-finite",
+        ),
+    ],
+)
+def test_log_convergence_metrics_skips_nonfinite(mocker, df_summary, expected) -> None:
+    """NaN and inf never reach the tracking store, the finite ones do."""
+    mocker.patch("mlflow_pymc.logging.az.summary", return_value=df_summary)
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-convergence-nonfinite")
+    with mlflow.start_run() as run:
+        log_convergence_metrics(xr.DataTree())
+
+    assert get_run_data(run.info.run_id).metrics == expected
+
+
+def test_arviz_summary_logs_convergence_metrics(mock_idata) -> None:
+    """The summary artifact and its metrics come from one ``az.summary`` call."""
+    df_summary = az.summary(mock_idata)
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-summary-metrics")
+    with mlflow.start_run() as run:
+        log_arviz_summary(mock_idata, "summary.html")
+
+    metrics = get_run_data(run.info.run_id).metrics
+
+    assert metrics["rhat_max"] == df_summary["r_hat"].max()
+    assert metrics["ess_bulk_min"] == df_summary["ess_bulk"].min()
+    assert metrics["ess_tail_min"] == df_summary["ess_tail"].min()
+    assert get_run_data(run.info.run_id).artifacts == ["summary.html"]
+
+
+def test_arviz_summary_convergence_metrics_opt_out(mock_idata) -> None:
+    mlflow.set_experiment("mlflow-pymc-test-suite-summary-no-metrics")
+    with mlflow.start_run() as run:
+        log_arviz_summary(mock_idata, "summary.html", convergence_metrics=False)
+
+    assert get_run_data(run.info.run_id).metrics == {}

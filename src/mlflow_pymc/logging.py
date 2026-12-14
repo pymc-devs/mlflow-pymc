@@ -26,6 +26,7 @@ used in the model, and DataTree objects:
 - :func:`log_model_derived_info`: Log types of parameters, coords, model graph, etc.
 - :func:`log_sample_diagnostics`: Log information derived from the DataTree object.
 - :func:`log_arviz_summary`: Log table of summary statistics about estimated parameters
+- :func:`log_convergence_metrics`: Log run-level convergence metrics from the summary
 - :func:`log_metadata`: Log the metadata of the data used in the model.
 - :func:`log_inference_data`: Log the DataTree as ``idata.nc`` or ``idata.zarr``.
 
@@ -67,6 +68,7 @@ from typing import Any
 
 import arviz as az
 import numpy as np
+import pandas as pd
 import pymc as pm
 import pytensor.scalar as ps
 import xarray as xr
@@ -97,6 +99,66 @@ if version.parse(mlflow.__version__) < version.parse("2.11.0"):
 _IDATA_BACKENDS = ("zarr", "netCDF4", "h5netcdf")
 
 
+def _log_convergence_metrics(df_summary: pd.DataFrame) -> None:
+    """Log run-level convergence metrics from an ArviZ summary table.
+
+    The extremes are what a run list needs: the largest remaining
+    ``r_hat`` and the smallest effective sample sizes. A value that is
+    not finite is skipped rather than logged, so a metric such as the
+    NaN ``r_hat`` ArviZ reports for a single chain leaves the other
+    metrics in place without failing the run.
+    """
+    candidates = {
+        "rhat_max": ("r_hat", "max"),
+        "ess_bulk_min": ("ess_bulk", "min"),
+        "ess_tail_min": ("ess_tail", "min"),
+    }
+    metrics = {}
+    for name, (column, how) in candidates.items():
+        if column not in df_summary:
+            continue
+        value = getattr(df_summary[column], how)()
+        if np.isfinite(value):
+            metrics[name] = float(value)
+
+    if metrics:
+        mlflow.log_metrics(metrics)
+
+
+def log_convergence_metrics(
+    idata: xr.DataTree,
+    var_names: list[str] | None = None,
+    **summary_kwargs,
+) -> None:
+    """Log run-level convergence metrics to MLflow.
+
+    Logs ``rhat_max`` (the maximum R-hat across parameters),
+    ``ess_bulk_min`` (the minimum bulk effective sample size) and
+    ``ess_tail_min`` (the minimum tail effective sample size) as MLflow
+    metrics, so runs can be sorted and filtered by convergence in the
+    MLflow UI. The numbers come from the same ``az.summary`` call that
+    backs :func:`log_arviz_summary`; that function logs them alongside
+    the summary artifact by default.
+
+    A non-finite value is not logged instead of raising, so a metric
+    that is undefined for the trace at hand (NaN ``r_hat`` for a single
+    chain, for instance) never fails a finished run.
+
+    Parameters
+    ----------
+    idata : xr.DataTree
+        The DataTree object returned by the sampling method.
+    var_names : list[str], optional
+        The names of the variables to include, as in ``az.summary``.
+        Default is all the variables in the DataTree object.
+    summary_kwargs : dict
+        Additional keyword arguments to pass to ``az.summary``.
+
+    """
+    df_summary = az.summary(idata, var_names=var_names, **summary_kwargs)
+    _log_convergence_metrics(df_summary)
+
+
 def _artifact_file_name(path: str | Path) -> str:
     """Return the file name in ``path``, which a logger uses as the artifact name."""
     name = Path(path).name
@@ -109,9 +171,15 @@ def log_arviz_summary(
     idata: xr.DataTree,
     path: str | Path,
     var_names: list[str] | None = None,
+    convergence_metrics: bool = True,
     **summary_kwargs,
 ) -> None:
     """Log the ArviZ summary as an artifact on MLflow.
+
+    The run-level convergence metrics (``rhat_max``, ``ess_bulk_min``,
+    ``ess_tail_min``) are derived from the same ``az.summary`` call as
+    the artifact and logged alongside it, unless
+    ``convergence_metrics=False``.
 
     The HTML file is written to a temporary directory that is removed afterwards,
     also when the upload fails, so nothing is left in the working directory.
@@ -126,6 +194,9 @@ def log_arviz_summary(
     var_names : list[str], optional
         The names of the variables to include in the summary. Default is
         all the variables in the DataTree object.
+    convergence_metrics : bool, optional
+        Whether to also log the convergence metrics derived from the
+        summary. Default is True.
     summary_kwargs : dict
         Additional keyword arguments to pass to `az.summary`.
 
@@ -141,6 +212,8 @@ def log_arviz_summary(
         tmp_path = Path(tmp_dir) / name
         df_summary.to_html(tmp_path)
         mlflow.log_artifact(str(tmp_path))
+    if convergence_metrics:
+        _log_convergence_metrics(df_summary)
 
 
 def _schema_dtype(dtype: np.dtype) -> np.dtype:
