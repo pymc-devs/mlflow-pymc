@@ -16,5 +16,5 @@ mlruns.db
 mlruns/
 .pytensor-*/
 
-# Local worktrees (git worktree add worktrees/<branch>)
+# git worktrees (see the contributing workflow)
 worktrees/
