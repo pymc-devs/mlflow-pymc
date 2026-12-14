@@ -30,9 +30,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.13 resolves the newest pymc; 3.11 exercises the pymc 5.x
-        # range that >=5.18 declares support for
-        python-version: ["3.11", "3.13"]
+        # 3.13 resolves the newest pymc; 3.12 pins the floor of the range
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -41,6 +40,9 @@ jobs:
         uses: astral-sh/setup-uv@v10.4.2
       - name: Set up Python
         run: uv python install ${{ matrix.python-version }}
+      - name: Install graphviz
+        # The model-graph artifact is rendered with the dot binary.
+        run: sudo apt-get update && sudo apt-get install -y graphviz
       - name: Sync dependencies
         run: uv sync --frozen --python ${{ matrix.python-version }}
       - name: Run tests

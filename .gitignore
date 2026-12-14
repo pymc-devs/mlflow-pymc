@@ -10,3 +10,8 @@ build/
 # Tooling caches
 .pytest_cache/
 .ruff_cache/
+
+# Local test runs
+mlruns.db
+mlruns/
+.pytensor-*/
