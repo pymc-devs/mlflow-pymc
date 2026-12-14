@@ -398,7 +398,10 @@ def create_nutpie_log_callback(
     logged: dict[tuple[int, str], int] = {}
     # Running divergence count per chain, for the `divergences_new` delta.
     divergences: dict[int, int] = {}
-    last_write = 0.0
+    # None until the first round of writes: monotonic time is time since boot,
+    # so a 0.0 start would throttle the first poll away on a machine that has
+    # been up for less than `min_interval`.
+    last_write: float | None = None
     errored = False
 
     def callback(chains: list[Any]) -> None:
@@ -415,7 +418,13 @@ def create_nutpie_log_callback(
                 )
                 # The final poll of the run is always logged: without this a
                 # coarse `min_interval` would drop each chain's end state.
-                if not finished and (now - last_write) * 1000 < min_interval:
+                # The first poll writes too (`last_write` is None), so a run
+                # shorter than `min_interval` still logs once.
+                if (
+                    last_write is not None
+                    and not finished
+                    and (now - last_write) * 1000 < min_interval
+                ):
                     return
 
                 items: list[tuple[tuple[int, str], float, Any, str]] = []
