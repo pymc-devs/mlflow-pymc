@@ -13,6 +13,7 @@
 #   limitations under the License.
 """MLflow logging utilities for PyMC models."""
 
+from mlflow_pymc.autolog import autolog, log_error
 from mlflow_pymc.callbacks import create_log_callback, create_nutpie_log_callback
 from mlflow_pymc.idata import load_idata, save_idata
 from mlflow_pymc.logging import (
@@ -33,11 +34,13 @@ __version__ = "0.0.1"
 
 __all__ = [
     "DataTreeDataset",
+    "autolog",
     "create_log_callback",
     "create_nutpie_log_callback",
     "load_idata",
     "log_arviz_summary",
     "log_convergence_metrics",
+    "log_error",
     "log_inference_data",
     "log_likelihood_type",
     "log_metadata",
