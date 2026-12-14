@@ -1720,6 +1720,9 @@ dev = [
     { name = "ruff" },
     { name = "zarr" },
 ]
+examples = [
+    { name = "matplotlib" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1742,6 +1745,7 @@ dev = [
     { name = "ruff" },
     { name = "zarr", specifier = ">=3.0.8" },
 ]
+examples = [{ name = "matplotlib" }]
 
 [[package]]
 name = "mlflow-skinny"

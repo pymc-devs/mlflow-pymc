@@ -1,0 +1,76 @@
+name: Examples
+
+# Weekly gut-check that the example scripts still run. This is a rot
+# check, not a gate: it deliberately does not trigger on pull_request
+# or push (ci.yml covers those), so example drift surfaces on a weekly
+# cadence instead of blocking development.
+on:
+  schedule:
+    - cron: "0 6 * * 1" # Mondays at 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Sync dependencies
+        run: uv sync --frozen --group examples
+
+      # Scratch MLflow store per run: the scripts write
+      # `sqlite:///mlruns.db` (plus the artifact directory) relative to
+      # the working directory, so run each of them from a temp directory.
+      - name: Create scratch MLflow store
+        run: echo "MLFLOW_STORE=$(mktemp -d)" >> "$GITHUB_ENV"
+
+      # The autolog-based examples (03-autolog-grid.py --mock,
+      # 04-failing-run.py with its failure/artifact assertions, and
+      # 05-mock-sampling.py) are commented out until `autolog` is ported
+      # into mlflow_pymc:
+      # https://github.com/pymc-devs/mlflow-pymc/issues/6
+      # Once it lands, uncomment the following block; 04 is asserted,
+      # not skipped, because a failing run is expected to exit cleanly
+      # while leaving the `sample-error.txt` artifact behind:
+      # - name: 03-autolog-grid.py (pymc normal --mock)
+      #   working-directory: ${{ env.MLFLOW_STORE }}
+      #   run: uv run --project "$GITHUB_WORKSPACE" --frozen python "$GITHUB_WORKSPACE/examples/03-autolog-grid.py" pymc normal --mock
+      # - name: 04-failing-run.py (assert the run and its error artifact)
+      #   working-directory: ${{ env.MLFLOW_STORE }}
+      #   run: |
+      #     uv run --project "$GITHUB_WORKSPACE" --frozen python "$GITHUB_WORKSPACE/examples/04-failing-run.py"
+      #     uv run --project "$GITHUB_WORKSPACE" --frozen python - <<'EOF'
+      #     import mlflow
+      #
+      #     client = mlflow.MlflowClient(
+      #         tracking_uri="sqlite:///mlruns.db",
+      #     )
+      #     experiment = client.get_experiment_by_name("04-failing-run")
+      #     assert experiment is not None, "04-failing-run experiment not found"
+      #     runs = client.search_runs([experiment.experiment_id])
+      #     assert runs, "04-failing-run logged no runs"
+      #     artifacts = {a.path for a in client.list_artifacts(runs[0].info.run_id)}
+      #     assert "sample-error.txt" in artifacts, f"artifact missing: {artifacts}"
+      #     EOF
+      # - name: 05-mock-sampling.py
+      #   working-directory: ${{ env.MLFLOW_STORE }}
+      #   run: uv run --project "$GITHUB_WORKSPACE" --frozen python "$GITHUB_WORKSPACE/examples/05-mock-sampling.py"
+
+      - name: 01-plain-mlflow.py
+        working-directory: ${{ env.MLFLOW_STORE }}
+        run: uv run --project "$GITHUB_WORKSPACE" --frozen python "$GITHUB_WORKSPACE/examples/01-plain-mlflow.py"
+
+      # 02-pymc-manual-logging.py does real sampling (500 tune + 1000
+      # draws x 2 chains) and has no mock or tiny-draws path, so it is
+      # excluded from the gut check for now; see the tracking PR.

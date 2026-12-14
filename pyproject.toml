@@ -55,6 +55,11 @@ dev = [
     "ruff",
     "zarr>=3.0.8",
 ]
+# Packages used only by the scripts under examples/, exercised by the
+# weekly examples workflow (`.github/workflows/examples.yml`)
+examples = [
+    "matplotlib",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mlflow_pymc"]
