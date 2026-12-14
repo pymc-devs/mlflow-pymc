@@ -43,10 +43,9 @@ packages = ["src/mlflow_pymc"]
 
 [tool.ruff]
 src = ["src"]
-# Temporary: the code carried over from pymc_marketing/mlflow.py (and its
-# tests) predates this lint config and is renamed/ported in a later PR;
-# the excludes go away with that rename.
-extend-exclude = ["pymc_marketing", "tests/test_mlflow.py"]
+# Temporary: the moved files still carry the pre-port content from
+# pymc_marketing/mlflow.py; the excludes go away with the port commit.
+extend-exclude = ["src/mlflow_pymc/logging.py", "tests/test_logging.py"]
 
 [tool.ruff.lint]
 select = [
