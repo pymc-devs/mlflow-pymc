@@ -1,0 +1,144 @@
+# PyPI publishing for mlflow-pymc.
+#
+# One-time manual setup required before the first release (trusted
+# publishing does not use API tokens or secrets): a PyPI admin of the
+# pymc-devs organization must register a GitHub pending publisher for
+# the repository pymc-devs/mlflow-pymc with the GitHub environment
+# `release` at pypi.org, and the same registration at test.pypi.org
+# for the test upload job. Until that is done, the upload jobs fail
+# with a "pending publisher" error; once registered, releases publish
+# automatically.
+name: PyPI
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: read
+    outputs:
+      should_build: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dorny/paths-filter@v4.0.3
+        id: filter
+        with:
+          filters: |
+            code:
+              - ".github/workflows/pypi.yml"
+              - "pyproject.toml"
+              - "src/mlflow_pymc/**"
+
+  build:
+    needs: changes
+    if: ${{ github.event_name != 'pull_request' || needs.changes.outputs.should_build == 'true' }}
+    name: build source distribution
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Build the sdist and the wheel
+        run: |
+          pip install build
+          python -m build
+      - name: Check the sdist installs and imports
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          mkdir -p test-sdist
+          cd test-sdist
+          python -m venv venv-sdist
+          venv-sdist/bin/python -m pip install ../dist/mlflow_pymc*.tar.gz
+          echo "Checking import and version number (on release)"
+          venv-sdist/bin/python -c "import os, mlflow_pymc as mlp; assert mlp.__version__ == os.environ['REF_NAME'] if os.environ['REF_TYPE'] == 'tag' else mlp.__version__; print(mlp.__version__)"
+          cd ..
+      - name: Check the bdist installs and imports
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          mkdir -p test-bdist
+          cd test-bdist
+          python -m venv venv-bdist
+          venv-bdist/bin/python -m pip install ../dist/mlflow_pymc*.whl
+          echo "Checking import and version number (on release)"
+          venv-bdist/bin/python -c "import os, mlflow_pymc as mlp; assert mlp.__version__ == os.environ['REF_NAME'] if os.environ['REF_TYPE'] == 'tag' else mlp.__version__; print(mlp.__version__)"
+          cd ..
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: artifact
+          path: dist/*
+
+  build_status:
+    if: ${{ always() }}
+    name: build source distribution check
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check build status
+        if: ${{ !contains(fromJSON('["success", "skipped"]'), needs.build.result) }}
+        run: exit 1
+
+  test:
+    permissions:
+      id-token: write
+    name: upload to test PyPI
+    needs: [build]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' && github.event.action == 'published'
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: artifact
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          skip-existing: true
+          repository-url: https://test.pypi.org/legacy/
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Test pip install from test.pypi
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          python -m venv venv-test-pypi
+          venv-test-pypi/bin/python -m pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple mlflow-pymc
+          echo "Checking import and version number"
+          venv-test-pypi/bin/python -c "import os, mlflow_pymc; assert mlflow_pymc.__version__ == os.environ['REF_NAME']"
+
+  publish:
+    environment: release
+    permissions:
+      id-token: write
+    name: upload release to PyPI
+    needs: [build, test]
+    runs-on: ubuntu-latest
+    if: github.event_name == 'release' && github.event.action == 'published'
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: artifact
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
