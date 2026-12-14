@@ -9,7 +9,7 @@ The building blocks every later example uses:
 5. Log metrics
 6. Log artifacts
 
-Nothing here is PyMC specific — this is the baseline MLflow workflow.
+Nothing here is PyMC specific; this is the baseline MLflow workflow.
 
 Run from the repository root:
 
@@ -31,14 +31,13 @@ mlflow.set_experiment(experiment_name=experiment_name)
 # Start a run (`with` ends it)
 with mlflow.start_run(
     description="Plain MLflow logging: params, metrics, artifacts",
-    log_system_metrics=True,
 ) as run:
     # Parameters describe the configuration of the run
     mlflow.log_param("configuration", "something")
     mlflow.log_param("model-complexity", 9000)
     mlflow.log_param("tune", 1000)
 
-    # Run some code — here just a placeholder
+    # Run some code, here just a placeholder
 
     # Metrics record outcomes
     mlflow.log_metric("model-performance", 0.99)

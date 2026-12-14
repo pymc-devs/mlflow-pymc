@@ -1,7 +1,7 @@
 """Autologging across samplers and likelihoods, one run per combination.
 
-Run the same model grid through `mlflow_pymc.autolog()` — a sampler and a
-likelihood per run — and compare the runs side by side in the MLflow UI:
+Run the same model grid through `mlflow_pymc.autolog()` (a sampler and a
+likelihood per run) and compare the runs side by side in the MLflow UI:
 
     python examples/03-autolog-grid.py <nuts_sampler> <likelihood> [--mock]
 

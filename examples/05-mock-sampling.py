@@ -12,7 +12,7 @@ Two caveats to keep in mind:
   diagnostic logging needs one. Pass creators for the stats you care about
   (this example injects `diverging`).
 - The mocked chains are identical copies of a single prior draw. Mock output
-  is for checking that logging is wired up — **never** for convergence
+  is for checking that logging is wired up, **never** for convergence
   claims or model judgment.
 
 For test suites, `pymc.testing.mock_sample_setup_and_teardown` wraps the
@@ -66,5 +66,5 @@ with mlflow.start_run():
     idata = pm.sample(model=model, chains=2)
 
 print()
-print("Mocked run logged. Chains are identical prior draws — useful for")
+print("Mocked run logged. Chains are identical prior draws, useful for")
 print("checking the logging, not for judging the model.")

@@ -3,7 +3,7 @@
 The data contains negative values, which a Gamma likelihood cannot
 accommodate, so `pm.sample` raises before drawing anything. With
 `mlflow_pymc.autolog()` in effect, the traceback is logged to the MLflow run
-as `sample-error.txt` *before* the error is re-raised — so the failed run is
+as `sample-error.txt` *before* the error is re-raised, so the failed run is
 inspectable in the UI instead of being a mystery:
 
     python examples/04-failing-run.py
@@ -22,7 +22,7 @@ import mlflow_pymc
 seed = sum(map(ord, "A failing PyMC model"))
 rng = np.random.default_rng(seed)
 n = 100
-# Negative values ahead — on purpose
+# Negative values ahead, on purpose
 data = rng.normal(2.5, 3.5, size=n)
 
 # The only MLflow related setup
@@ -33,7 +33,7 @@ mlflow.set_experiment("04-failing-run")
 
 with mlflow.start_run():
     mlflow.log_param("likelihood", "gamma")
-    mlflow.log_param("data", "normal(2.5, 3.5) — can be negative")
+    mlflow.log_param("data", "normal(2.5, 3.5), can be negative")
 
     with pm.Model() as model:
         mu = pm.HalfNormal("mu", sigma=1)

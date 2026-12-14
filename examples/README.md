@@ -14,14 +14,11 @@ python examples/05-mock-sampling.py
 
 Every script points MLflow at `sqlite:///mlruns.db` (created on first use in
 the current directory) and writes artifacts to `./mlruns/`. No server needs
-to be running while the scripts execute — start the UI afterwards to browse:
+to be running while the scripts execute; start the UI afterwards to browse:
 
 ```bash
-mlflow ui --backend-store-uri sqlite:///mlruns.db --port 5001
+mlflow ui --backend-store-uri sqlite:///mlruns.db
 ```
-
-Port 5001 avoids the macOS AirPlay Receiver that occupies port 5000; see the
-[README](../README.md#local-server) for details.
 
 Each script uses its own MLflow experiment, so the runs stay grouped in the
 UI:
@@ -73,10 +70,4 @@ rm -rf mlruns mlruns.db
 ```
 
 To reclaim space after deleting runs in the UI (soft deletes), use
-`mlflow gc` — stop the server first, since SQLite allows a single writer:
-
-```bash
-mlflow gc --tracking-uri sqlite:///mlruns.db --backend-store-uri sqlite:///mlruns.db
-```
-
-See the [README](../README.md#pruning-a-sandbox) for the full recipe.
+[`mlflow gc`](https://mlflow.org/docs/latest/api_reference/cli.html#mlflow-gc).
