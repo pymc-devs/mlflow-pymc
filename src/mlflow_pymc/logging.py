@@ -31,6 +31,9 @@ used in the model, and DataTree objects:
 - :func:`log_arviz_summary`: Log table of summary statistics about estimated parameters
 - :func:`log_convergence_metrics`: Log run-level convergence metrics computed
   directly with the ArviZ r-hat and ESS diagnostics
+- :func:`log_optimizer_result`: Log the optimizer result behind an approximate fit.
+- :func:`log_approximate_diagnostics`: Log optimizer-based diagnostics of an
+  approximate fit.
 - :func:`log_metadata`: Log the metadata of the data used in the model.
 - :func:`log_inference_data`: Log the DataTree as ``idata.nc`` or ``idata.zarr``.
 
@@ -614,6 +617,107 @@ def log_approximation_info(approx: Any) -> None:
     """
     mlflow.log_param("approximation_class", type(approx).__name__)
     mlflow.log_param("n_free_params", len(approx.params))
+
+
+def _optimizer_scalar(dataset: xr.Dataset, field: str) -> str | None:
+    """Render a scalar entry of the ``optimizer_result`` group for a param.
+
+    Array-valued entries (the solution vector, the Jacobian, ...) are
+    skipped: they are logged as artifacts with the inference data.
+
+    """
+    array = dataset[field]
+    if array.ndim != 0:
+        return None
+    value = array.item()
+    if value is None:
+        return None
+    if isinstance(value, bytes):
+        value = value.decode()
+    return str(value)
+
+
+def _optimizer_group(idata: xr.DataTree) -> xr.Dataset | None:
+    """Return the ``optimizer_result`` dataset of an approximate fit.
+
+    ``None`` when the inference data does not carry the group, so callers
+    skip the optimizer logging instead of failing a finished fit.
+
+    """
+    if "optimizer_result" not in idata:
+        return None
+    return idata["optimizer_result"].dataset
+
+
+def log_optimizer_result(idata: xr.DataTree) -> None:
+    """Log the result of the optimizer behind an approximate fit to MLflow.
+
+    The pymc-extras approximate fitters (``fit_dadvi``, ``fit_laplace``,
+    ``fit_pathfinder``) attach an ``optimizer_result`` group to the
+    inference data they return, built from the SciPy
+    :class:`~scipy.optimize.OptimizeResult`. This function logs the
+    objective value, the iteration and function-evaluation counts, the
+    success flag and the message from that group as MLflow params.
+
+    Nothing is logged when the group or a field is missing, so a fitter
+    that reports less never fails a finished run.
+
+    Parameters
+    ----------
+    idata : xr.DataTree
+        The DataTree object returned by the fitter.
+
+    """
+    dataset = _optimizer_group(idata)
+    if dataset is None:
+        return
+
+    fields = {
+        "fun": "optimizer_objective",
+        "nit": "optimizer_iterations",
+        "nfev": "optimizer_function_evaluations",
+        "success": "optimizer_success",
+        "message": "optimizer_message",
+    }
+    params = {
+        param: value
+        for field, param in fields.items()
+        if field in dataset and (value := _optimizer_scalar(dataset, field)) is not None
+    }
+    if params:
+        mlflow.log_params(params)
+
+
+def log_approximate_diagnostics(idata: xr.DataTree) -> None:
+    """Log optimizer-based diagnostics of an approximate fit to MLflow.
+
+    Supplements :func:`log_optimizer_result` with the fields only some
+    SciPy methods report: the gradient-evaluation count, the status code
+    and the optimization method. Nothing is logged when the
+    ``optimizer_result`` group or a field is missing.
+
+    Parameters
+    ----------
+    idata : xr.DataTree
+        The DataTree object returned by the fitter.
+
+    """
+    dataset = _optimizer_group(idata)
+    if dataset is None:
+        return
+
+    fields = {
+        "njev": "optimizer_gradient_evaluations",
+        "status": "optimizer_status",
+        "method": "optimizer_method",
+    }
+    params = {
+        param: value
+        for field, param in fields.items()
+        if field in dataset and (value := _optimizer_scalar(dataset, field)) is not None
+    }
+    if params:
+        mlflow.log_params(params)
 
 
 def log_inference_data(

@@ -24,6 +24,7 @@ returning a canned ``DataTree``, so they never sample at all.
 
 import functools
 import sys
+import types
 from collections import namedtuple
 from collections.abc import Callable, Iterator
 from functools import partial
@@ -38,7 +39,12 @@ from mlflow.client import MlflowClient
 from pymc.exceptions import SamplingError
 
 import mlflow_pymc
-from mlflow_pymc import autolog, log_error
+from mlflow_pymc import (
+    autolog,
+    log_approximate_diagnostics,
+    log_error,
+    log_optimizer_result,
+)
 from mlflow_pymc.autolog import (
     _predictive_artifact_name,
     _without_autolog_wrappers,
@@ -706,6 +712,183 @@ def test_autolog_rejects_negative_vi_draws() -> None:
         autolog(vi_draws=-1)
 
     assert (pm.sample, pm.fit, pm.find_MAP) == before
+
+
+def optimizer_result_dataset(**overrides) -> xr.Dataset:
+    """A canned ``optimizer_result`` group, as pymc-extras fitters build it."""
+    values = {
+        "fun": 12.5,
+        "nit": 7,
+        "nfev": 21,
+        "njev": 7,
+        "success": True,
+        "message": "Optimization terminated successfully.",
+        "status": 0,
+        "method": "trust-ncg",
+        "x": np.array([1.0, 2.0]),
+    }
+    values.update(overrides)
+    return xr.Dataset(
+        {
+            name: ((), value) if np.ndim(value) == 0 else (("variables",), value)
+            for name, value in values.items()
+        }
+    )
+
+
+def approximate_idata() -> xr.DataTree:
+    """A canned approximate-fitter result: posterior, data, optimizer."""
+    return xr.DataTree.from_dict(
+        {
+            "posterior": predictive_dataset("mu"),
+            "observed_data": predictive_dataset("observed"),
+            "optimizer_result": optimizer_result_dataset(),
+        }
+    )
+
+
+def install_stub_pymc_extras(monkeypatch, **fitters: Callable) -> types.ModuleType:
+    """Put a stub ``pymc_extras`` package in ``sys.modules``.
+
+    The stub only carries the fitters given, so the lazy import inside
+    ``autolog`` finds them without the real package, which is not a
+    dependency of this package.
+    """
+    package = types.ModuleType("pymc_extras")
+    inference = types.ModuleType("pymc_extras.inference")
+    for name, stub in fitters.items():
+        setattr(inference, name, stub)
+        setattr(package, name, stub)
+    package.inference = inference
+    monkeypatch.setitem(sys.modules, "pymc_extras", package)
+    monkeypatch.setitem(sys.modules, "pymc_extras.inference", inference)
+    return package
+
+
+def test_autolog_approximate_fitter(model_with_likelihood, monkeypatch) -> None:
+    """An approximate fit logs provenance, optimizer result and the idata."""
+    result = approximate_idata()
+
+    def stub(*args, **kwargs):
+        return result
+
+    package = install_stub_pymc_extras(monkeypatch, fit_dadvi=stub)
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-approximate")
+
+    with mlflow.start_run() as run:
+        returned = package.fit_dadvi(model=model_with_likelihood)
+
+    assert returned is result
+
+    _, params, _, tags, artifacts = get_run_data(run.info.run_id)
+
+    assert tags == {"inference_type": "approximate"}
+    assert params["fitter"] == "fit_dadvi"
+    # Both attribute routes reach the same wrapper.
+    assert package.inference.fit_dadvi is package.fit_dadvi
+
+    assert params["posterior_chains"] == "1"
+    assert params["posterior_draws"] == "3"
+    assert params["posterior_samples"] == "3"
+
+    assert params["optimizer_objective"] == "12.5"
+    assert params["optimizer_iterations"] == "7"
+    assert params["optimizer_function_evaluations"] == "21"
+    assert params["optimizer_success"] == "True"
+    assert params["optimizer_message"] == "Optimization terminated successfully."
+
+    assert params["optimizer_gradient_evaluations"] == "7"
+    assert params["optimizer_status"] == "0"
+    assert params["optimizer_method"] == "trust-ncg"
+
+    assert artifacts == [
+        "coords.json",
+        "idata.nc",
+        "model_graph.pdf",
+        "model_repr.txt",
+        "summary.html",
+    ]
+    assert result.attrs["mlflow_run_id"] == run.info.run_id
+
+
+def test_autolog_approximate_fitters_do_not_stack(monkeypatch) -> None:
+    def stub(*args, **kwargs):
+        return approximate_idata()
+
+    package = install_stub_pymc_extras(monkeypatch, fit_laplace=stub)
+
+    autolog()
+    autolog()
+
+    assert _wrapper_depth(package.fit_laplace) == 1
+
+
+def test_autolog_skips_approximate_fitters_without_pymc_extras(
+    model_with_likelihood, monkeypatch
+) -> None:
+    """Without pymc-extras, autolog silently skips the fitters.
+
+    ``sys.modules["pymc_extras"] = None`` makes ``import pymc_extras``
+    raise, like a missing install, and the pymc patches still apply.
+    """
+    monkeypatch.setitem(sys.modules, "pymc_extras", None)
+
+    autolog()
+
+    mlflow.set_experiment("mlflow-pymc-test-suite-approximate-absent")
+    with mlflow.start_run() as run:
+        pm.find_MAP(model=model_with_likelihood)
+
+    _, params, _, tags, artifacts = get_run_data(run.info.run_id)
+    assert params["n_free_RVs"] == "2"
+    assert tags == {}
+    assert artifacts == ["coords.json", "model_graph.pdf", "model_repr.txt"]
+
+
+def test_log_optimizer_result_partial_fields() -> None:
+    """Fields the optimizer did not report are not logged."""
+    idata = xr.DataTree.from_dict(
+        {
+            "posterior": predictive_dataset(),
+            "optimizer_result": optimizer_result_dataset(
+                nit=None, nfev=None, njev=None, status=None, method=None
+            ),
+        }
+    )
+    mlflow.set_experiment("mlflow-pymc-test-suite-optimizer-result")
+
+    with mlflow.start_run() as run:
+        log_optimizer_result(idata)
+        log_approximate_diagnostics(idata)
+
+    _, params, _, _, _ = get_run_data(run.info.run_id)
+
+    assert params["optimizer_objective"] == "12.5"
+    assert params["optimizer_success"] == "True"
+    assert params["optimizer_message"] == "Optimization terminated successfully."
+    assert not any(
+        key in params
+        for key in (
+            "optimizer_iterations",
+            "optimizer_function_evaluations",
+            "optimizer_gradient_evaluations",
+            "optimizer_status",
+            "optimizer_method",
+        )
+    )
+
+
+def test_log_optimizer_result_without_the_group() -> None:
+    """No ``optimizer_result`` group, nothing logged, no error."""
+    idata = xr.DataTree.from_dict({"posterior": predictive_dataset()})
+    mlflow.set_experiment("mlflow-pymc-test-suite-optimizer-result-absent")
+
+    with mlflow.start_run() as run:
+        log_optimizer_result(idata)
+        log_approximate_diagnostics(idata)
+
+    assert get_run_data(run.info.run_id).params == {}
 
 
 def test_log_error() -> None:
