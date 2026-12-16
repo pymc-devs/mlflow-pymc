@@ -33,10 +33,11 @@ from packaging.version import Version
 
 
 class IdataFormat(StrEnum):
-    """Inference-data formats :func:`save_idata` and :func:`load_idata` accept.
+    """Inference-data formats :func:`save_idata` writes and
+    :func:`load_idata` reads.
 
-    The value is the ``idata_format`` argument of the save/load dispatch;
-    ``suffix`` is the file suffix that selects the format in a path.
+    A path's ``suffix`` selects the format; see
+    :func:`idata_format_from_path`.
     """
 
     NETCDF = "netcdf"
