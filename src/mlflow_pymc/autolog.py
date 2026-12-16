@@ -56,6 +56,33 @@ With ``pm.fit`` patched, each call logs:
   skips the extra sampling pass.
 - On failure, the traceback as an artifact before the error is re-raised.
 
+With the pymc-extras approximate fitters patched (``fit_dadvi``,
+``fit_laplace``, ``fit_pathfinder``, silently skipped when pymc-extras is
+not installed), each call logs:
+
+- :func:`~mlflow_pymc.log_versions`: versions of PyMC, PyTensor, ArviZ, xarray,
+  MLflow and the idata backends.
+- An ``inference_type`` tag, ``"approximate"``, plus the ``fitter`` param, so
+  runs of different kinds and fitters are distinguishable in the MLflow UI.
+- :func:`~mlflow_pymc.log_model_derived_info`: types of parameters, coords,
+  model graph, etc.
+- The shape of the posterior the fitter produced (``posterior_chains``,
+  ``posterior_draws``, ``posterior_samples``).
+- :func:`~mlflow_pymc.log_optimizer_result`: the SciPy objective,
+  iterations, evaluations, success flag and message behind the fit.
+- :func:`~mlflow_pymc.log_approximate_diagnostics`: the optimizer fields
+  only some SciPy methods report (gradient evaluations, status, method).
+- The ArviZ summary, the data used in the model, and the inference data as
+  an artifact, like a ``pm.sample`` run, stamped with ``idata.attrs
+  ["mlflow_run_id"]``. A result that is not a ``DataTree`` is returned
+  without logging anything.
+- On failure, the traceback as an artifact before the error is re-raised.
+
+The patches reach the fitters through ``pymc_extras`` attribute access
+(``pymc_extras.fit_dadvi(...)``, ``pymc_extras.inference.fit_dadvi(...)
+after ``autolog()``); a ``from pymc_extras import fit_dadvi`` binding made
+before ``autolog()`` holds the unpatched callable.
+
 With ``pm.find_MAP`` patched, each call logs
 :func:`~mlflow_pymc.log_model_derived_info`.
 
@@ -126,17 +153,26 @@ from mlflow.utils.autologging_utils import (
 
 from mlflow_pymc.idata import IdataFormat, _select_groups, require_zarr
 from mlflow_pymc.logging import (
+    log_approximate_diagnostics,
     log_approximation_info,
     log_arviz_summary,
     log_elbo_history,
     log_inference_data,
     log_metadata,
     log_model_derived_info,
+    log_optimizer_result,
     log_sample_diagnostics,
     log_versions,
 )
 
 FLAVOR_NAME = "pymc"
+
+# The pymc-extras approximate fitters autolog patches, resolved lazily so the
+# package stays optional. Known upstream gap: fit_pathfinder currently raises
+# "functools.partial() got multiple values for keyword argument 'callback'"
+# (pymc-extras); the patch is wired and tested at the stub level, with an
+# end-to-end test to follow once upstream is fixed.
+_APPROXIMATE_FITTERS = ("fit_dadvi", "fit_laplace", "fit_pathfinder")
 
 # Wrappers installed by autolog, so a later call can strip them and leave
 # other wrappers alone.
@@ -310,6 +346,23 @@ def _log_nuts_sampler(idata: xr.DataTree, requested: str | None) -> None:
         mlflow.log_param("requested_nuts_sampler", requested)
 
 
+def _log_approximate_posterior_info(idata: xr.DataTree) -> None:
+    """Log the shape of the posterior an approximate fitter produced.
+
+    No-op when the result does not carry a posterior group, so a fitter
+    that returns something else is left alone.
+
+    """
+    if "posterior" not in idata:
+        return
+    posterior = idata["posterior"]
+    chains = posterior.sizes.get("chain", 1)
+    draws = posterior.sizes.get("draw", 1)
+    mlflow.log_param("posterior_chains", chains)
+    mlflow.log_param("posterior_draws", draws)
+    mlflow.log_param("posterior_samples", chains * draws)
+
+
 @_check_arguments_first
 @autologging_integration(FLAVOR_NAME)
 def autolog(
@@ -383,6 +436,10 @@ def autolog(
     and each sample is logged twice. The argument checks run before mlflow
     records the call, so a rejected call leaves the previous state in place,
     including ``disable=True``.
+
+    When pymc-extras is installed, the approximate fitters (``fit_dadvi``,
+    ``fit_laplace``, ``fit_pathfinder``) are patched too; without it, they
+    are silently skipped and the pymc-extras dependency stays optional.
 
     Autologging logs to the active MLflow run; with none active, mlflow's
     fluent logging starts one implicitly, as with its other autolog flavors,
@@ -582,3 +639,83 @@ def autolog(
         artifact=_predictive_artifact_name("posterior_predictive", idata_format),
         groups=["posterior_predictive"],
     )
+
+    def patch_fitter(fitter: Callable, name: str) -> Callable:
+        @wraps(fitter)
+        def new_fitter(*args, **kwargs):
+            log_versions()
+
+            model = pm.modelcontext(kwargs.get("model"))
+
+            mlflow.set_tag("inference_type", "approximate")
+
+            if log_model_info:
+                log_model_derived_info(model)
+
+            idata = fitter(*args, **kwargs)
+            if not isinstance(idata, xr.DataTree):
+                return idata
+            _attach_run_id(idata)
+
+            mlflow.log_param("fitter", name)
+            _log_approximate_posterior_info(idata)
+            log_optimizer_result(idata)
+            log_approximate_diagnostics(idata)
+
+            if log_sampler_info:
+                log_arviz_summary(
+                    idata,
+                    "summary.html",
+                    var_names=summary_var_names,
+                    **arviz_summary_kwargs,
+                )
+
+            if log_metadata_info:
+                log_metadata(model=model, idata=idata)
+
+            log_inference_data(idata, save_file=idata_artifact)
+
+            return idata
+
+        logged: Callable = new_fitter
+        if sample_error_file:
+            logged = log_error(logged, sample_error_file)
+
+        @wraps(fitter)
+        def dispatch(*args, **kwargs):
+            # Outermost layer, so a disabled integration skips error logging too.
+            if autologging_is_disabled(FLAVOR_NAME):
+                return fitter(*args, **kwargs)
+            return logged(*args, **kwargs)
+
+        return _autolog_wrapper(dispatch)
+
+    def patch_pymc_extras() -> None:
+        """Patch the pymc-extras approximate fitters when the package is there.
+
+        The import is resolved lazily, so pymc-extras stays an optional
+        dependency: without it, autolog applies the pymc patches and
+        silently skips the fitters. A call installed earlier wrappers by
+        the same route, so a second ``autolog()`` replaces rather than
+        stacks them, like the pymc patches.
+
+        """
+        try:
+            import pymc_extras
+        except ImportError:  # pragma: no cover - depends on the environment
+            return
+
+        inference = getattr(pymc_extras, "inference", None)
+        if inference is None:
+            return
+
+        for name in _APPROXIMATE_FITTERS:
+            original = getattr(inference, name, None)
+            if original is None:
+                continue
+            wrapper = patch_fitter(_without_autolog_wrappers(original), name)
+            setattr(inference, name, wrapper)
+            if hasattr(pymc_extras, name):
+                setattr(pymc_extras, name, wrapper)
+
+    patch_pymc_extras()
