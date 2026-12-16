@@ -53,6 +53,13 @@ dev = [
     "pytest-mock>=3.14.0",
     "ruff",
     "zarr>=3.0.8",
+    # Mirrors the pymc-extras docs pin style, kept in its own group so
+    # the test environment does not have to pull Sphinx in.
+    { include-group = "docs" },
+]
+docs = [
+    "pymc-sphinx-theme>=0.16,<1.0",
+    "sphinx>=4.0,<10.0",
 ]
 # Packages used only by the scripts under examples/, exercised by the
 # weekly examples workflow (`.github/workflows/examples.yml`)
