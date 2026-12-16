@@ -148,16 +148,6 @@ The `05-mock-sampling.py` example shows the full recipe, and
 `pymc.testing.mock_sample_setup_and_teardown` provides the same trick as a
 pytest fixture for test suites.
 
-## Releasing
-
-Releases are tag-driven: push a `vX.Y.Z` tag on `main` and everything
-else is automatic. The package version comes from the tag
-(hatch-vcs), the auto-release workflow creates the GitHub release
-with generated notes, and the PyPI workflow then builds and uploads
-to PyPI via trusted publishing (the one-time pending-publisher
-registration for the `release` environment is documented in
-`.github/workflows/pypi.yml`).
-
 ## License
 
 Apache-2.0. Portions of this package are adapted from `pymc_marketing.mlflow`
