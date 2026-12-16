@@ -25,6 +25,9 @@ used in the model, and DataTree objects:
   MLflow and the idata backends to MLflow.
 - :func:`log_model_derived_info`: Log types of parameters, coords, model graph, etc.
 - :func:`log_sample_diagnostics`: Log information derived from the DataTree object.
+- :func:`log_elbo_history`: Log the ELBO history of a variational approximation.
+- :func:`log_approximation_info`: Log the class and parameter count of a
+  variational approximation.
 - :func:`log_arviz_summary`: Log table of summary statistics about estimated parameters
 - :func:`log_convergence_metrics`: Log run-level convergence metrics computed
   directly with the ArviZ r-hat and ESS diagnostics
@@ -561,6 +564,56 @@ def log_sample_diagnostics(
             "inference_library_version",
             posterior.attrs["inference_library_version"],
         )
+
+
+def log_elbo_history(approx: Any) -> None:
+    """Log the ELBO history of a fitted variational approximation to MLflow.
+
+    ``Approximation.hist`` records the loss (the negative ELBO) at each
+    fitting iteration of ``pm.fit``. The values are sign-flipped here, so
+    the logged ``elbo`` metric follows the convention that higher is
+    better, and are logged as step metrics so the optimization progress
+    is visible in the MLflow UI. The first and best values are also
+    logged as the ``final_elbo`` and ``max_elbo`` params.
+
+    Nothing is logged when the approximation does not expose a history.
+
+    Parameters
+    ----------
+    approx : Approximation
+        The approximation returned by ``pm.fit``.
+
+    """
+    hist = getattr(approx, "hist", None)
+    if hist is None:
+        return
+
+    elbo = [-float(value) for value in np.asarray(hist).ravel()]
+    if not elbo:
+        return
+
+    for step, value in enumerate(elbo):
+        mlflow.log_metric("elbo", value, step=step)
+
+    mlflow.log_param("final_elbo", elbo[-1])
+    mlflow.log_param("max_elbo", max(elbo))
+
+
+def log_approximation_info(approx: Any) -> None:
+    """Log information about a fitted variational approximation to MLflow.
+
+    Logs the name of the approximation class (``MeanField``, ``FullRank``,
+    ...) and the number of variational parameters the approximation fits,
+    so runs of different approximation families are comparable.
+
+    Parameters
+    ----------
+    approx : Approximation
+        The approximation returned by ``pm.fit``.
+
+    """
+    mlflow.log_param("approximation_class", type(approx).__name__)
+    mlflow.log_param("n_free_params", len(approx.params))
 
 
 def log_inference_data(
