@@ -18,6 +18,7 @@ from mlflow_pymc.callbacks import create_log_callback, create_nutpie_log_callbac
 from mlflow_pymc.idata import load_idata, save_idata
 from mlflow_pymc.logging import (
     DataTreeDataset,
+    log_approximate_diagnostics,
     log_approximation_info,
     log_arviz_summary,
     log_convergence_metrics,
@@ -27,6 +28,7 @@ from mlflow_pymc.logging import (
     log_metadata,
     log_model_derived_info,
     log_model_graph,
+    log_optimizer_result,
     log_sample_diagnostics,
     log_types_of_parameters,
     log_versions,
@@ -40,6 +42,7 @@ __all__ = [
     "create_log_callback",
     "create_nutpie_log_callback",
     "load_idata",
+    "log_approximate_diagnostics",
     "log_approximation_info",
     "log_arviz_summary",
     "log_elbo_history",
@@ -50,6 +53,7 @@ __all__ = [
     "log_metadata",
     "log_model_derived_info",
     "log_model_graph",
+    "log_optimizer_result",
     "log_sample_diagnostics",
     "log_types_of_parameters",
     "log_versions",
