@@ -17,13 +17,15 @@ Real sampling runs are kept to short chains, and the wiring tests swap
 ``pm.sample`` for ``pymc.testing.mock_sample`` so a logging mistake surfaces in
 seconds instead of after a sampling run. Mock output is identical prior draws
 per chain: it is only ever asserted on for the logging wiring, never for
-convergence or model behavior.
+convergence or model behavior. The predictive wiring tests swap
+``pm.sample_prior_predictive`` and ``pm.sample_posterior_predictive`` for stubs
+returning a canned ``DataTree``, so they never sample at all.
 """
 
 import functools
 import sys
 from collections import namedtuple
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from functools import partial
 
 import mlflow
@@ -37,7 +39,11 @@ from pymc.exceptions import SamplingError
 
 import mlflow_pymc
 from mlflow_pymc import autolog, log_error
-from mlflow_pymc.autolog import _without_autolog_wrappers
+from mlflow_pymc.autolog import (
+    _predictive_artifact_name,
+    _without_autolog_wrappers,
+)
+from mlflow_pymc.idata import IdataFormat
 
 seed = sum(map(ord, "mlflow-with-pymc"))
 rng = np.random.default_rng(seed)
@@ -97,13 +103,19 @@ def autolog_patched() -> Iterator[None]:
     ``pm.sample`` for the mock sampler, and a test that leaves a foreign
     wrapper behind must not leak into the next test.
     """
-    original = (pm.sample, pm.find_MAP)
+    original = (
+        pm.sample,
+        pm.find_MAP,
+        pm.sample_prior_predictive,
+        pm.sample_posterior_predictive,
+    )
 
     autolog()
 
     yield
 
-    pm.sample, pm.find_MAP = original
+    pm.sample, pm.find_MAP = original[:2]
+    pm.sample_prior_predictive, pm.sample_posterior_predictive = original[2:]
 
 
 def mock_sample(**sample_stats_creators) -> partial:
@@ -299,11 +311,14 @@ def test_autolog_mock_sample_logs_end_to_end(model_with_likelihood) -> None:
 
     assert tags == {"inference_type": "mcmc"}
 
+    # The mock sampler runs pm.sample_prior_predictive under the hood, so the
+    # predictive patch logs its artifact as well; real pm.sample does not.
     assert artifacts == [
         "coords.json",
         "idata.nc",
         "model_graph.pdf",
         "model_repr.txt",
+        "prior_predictive.nc",
         "summary.html",
     ]
 
@@ -459,6 +474,131 @@ def test_autolog_disable_skips_error_logging(bad_starting_point_model) -> None:
             nuts_sampler="pymc",
         )
 
+    assert get_run_data(run.info.run_id).artifacts == []
+
+
+def predictive_stub(groups: dict[str, xr.Dataset]) -> Callable:
+    """A ``pm.sample_*_predictive`` replacement returning a canned result."""
+    result = xr.DataTree.from_dict(groups)
+
+    def stub(*args, **kwargs):
+        return result
+
+    return stub
+
+
+def predictive_dataset(name: str = "x") -> xr.Dataset:
+    """A one-variable dataset for a group of a canned predictive result."""
+    return xr.Dataset({name: (("chain", "draw"), np.zeros((1, 3)))})
+
+
+def assert_predictive_artifact(run, artifact: str, expected_groups: set[str]):
+    """The logged artifact holds only ``expected_groups`` and the run id stamp."""
+    assert get_run_data(run.info.run_id).artifacts == [artifact]
+
+    artifact_uri = f"{run.info.artifact_uri}/{artifact}"
+    loaded = mlflow_pymc.load_idata(mlflow.artifacts.download_artifacts(artifact_uri))
+
+    assert set(loaded.children) == expected_groups
+    assert loaded.attrs["mlflow_run_id"] == run.info.run_id
+
+
+def test_predictive_artifact_names_follow_idata_format() -> None:
+    assert (
+        _predictive_artifact_name("prior_predictive", IdataFormat.NETCDF)
+        == "prior_predictive.nc"
+    )
+    assert (
+        _predictive_artifact_name("posterior_predictive", IdataFormat.ZARR)
+        == "posterior_predictive.zarr"
+    )
+
+
+@pytest.mark.parametrize("idata_format", ["netcdf", "zarr"])
+def test_autolog_prior_predictive_logs_only_prior_groups(idata_format) -> None:
+    """The artifact keeps the prior groups; other groups are not logged."""
+    pm.sample_prior_predictive = predictive_stub(
+        {
+            "prior": predictive_dataset("mu"),
+            "prior_predictive": predictive_dataset("obs"),
+            "observed_data": predictive_dataset("observed"),
+        }
+    )
+    autolog(idata_format=idata_format)  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-prior-predictive")
+
+    with mlflow.start_run() as run:
+        result = pm.sample_prior_predictive(model=None)
+
+    fmt = IdataFormat(idata_format)
+    assert_predictive_artifact(
+        run,
+        f"prior_predictive{fmt.suffix}",
+        expected_groups={"prior", "prior_predictive"},
+    )
+    # The returned result carries the stamp too, like the main trace.
+    assert result.attrs["mlflow_run_id"] == run.info.run_id
+
+
+@pytest.mark.parametrize("idata_format", ["netcdf", "zarr"])
+def test_autolog_posterior_predictive_logs_only_the_predictive_group(
+    idata_format,
+) -> None:
+    """The artifact keeps ``posterior_predictive``; the posterior is not in it."""
+    pm.sample_posterior_predictive = predictive_stub(
+        {
+            "posterior": predictive_dataset("mu"),
+            "posterior_predictive": predictive_dataset("obs"),
+        }
+    )
+    autolog(idata_format=idata_format)  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-posterior-predictive")
+
+    with mlflow.start_run() as run:
+        pm.sample_posterior_predictive()
+
+    fmt = IdataFormat(idata_format)
+    assert_predictive_artifact(
+        run,
+        f"posterior_predictive{fmt.suffix}",
+        expected_groups={"posterior_predictive"},
+    )
+
+
+def test_autolog_predictive_ignores_non_datatree_results() -> None:
+    """A result that is not a ``DataTree`` is returned without logging."""
+
+    def stub(*args, **kwargs):
+        return {"obs": np.zeros((1, 3))}
+
+    pm.sample_prior_predictive = stub
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-predictive-dict")
+
+    with mlflow.start_run() as run:
+        result = pm.sample_prior_predictive()
+
+    assert list(result) == ["obs"]
+    assert result["obs"].tolist() == [[0.0, 0.0, 0.0]]
+    assert get_run_data(run.info.run_id).artifacts == []
+
+
+def test_autolog_disable_skips_predictive_logging() -> None:
+    calls = []
+
+    def stub(*args, **kwargs):
+        calls.append(kwargs)
+        return xr.DataTree.from_dict({"prior_predictive": predictive_dataset()})
+
+    pm.sample_prior_predictive = stub
+    autolog()  # wraps the stub
+    autolog(disable=True)
+    mlflow.set_experiment("mlflow-pymc-test-suite-predictive-disabled")
+
+    with mlflow.start_run() as run:
+        pm.sample_prior_predictive()
+
+    assert len(calls) == 1
     assert get_run_data(run.info.run_id).artifacts == []
 
 
