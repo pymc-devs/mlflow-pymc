@@ -71,7 +71,7 @@ jobs:
           python -m venv venv-sdist
           venv-sdist/bin/python -m pip install ../dist/mlflow_pymc*.tar.gz
           echo "Checking import and version number (on release)"
-          venv-sdist/bin/python -c "import os, mlflow_pymc as mlp; assert mlp.__version__ == os.environ['REF_NAME'] if os.environ['REF_TYPE'] == 'tag' else mlp.__version__; print(mlp.__version__)"
+          venv-sdist/bin/python -c "import os, mlflow_pymc as mlp; assert mlp.__version__ == os.environ['REF_NAME'].lstrip('v') if os.environ['REF_TYPE'] == 'tag' else mlp.__version__; print(mlp.__version__)"
           cd ..
       - name: Check the bdist installs and imports
         env:
@@ -83,7 +83,7 @@ jobs:
           python -m venv venv-bdist
           venv-bdist/bin/python -m pip install ../dist/mlflow_pymc*.whl
           echo "Checking import and version number (on release)"
-          venv-bdist/bin/python -c "import os, mlflow_pymc as mlp; assert mlp.__version__ == os.environ['REF_NAME'] if os.environ['REF_TYPE'] == 'tag' else mlp.__version__; print(mlp.__version__)"
+          venv-bdist/bin/python -c "import os, mlflow_pymc as mlp; assert mlp.__version__ == os.environ['REF_NAME'].lstrip('v') if os.environ['REF_TYPE'] == 'tag' else mlp.__version__; print(mlp.__version__)"
           cd ..
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -126,7 +126,7 @@ jobs:
           python -m venv venv-test-pypi
           venv-test-pypi/bin/python -m pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple mlflow-pymc
           echo "Checking import and version number"
-          venv-test-pypi/bin/python -c "import os, mlflow_pymc; assert mlflow_pymc.__version__ == os.environ['REF_NAME']"
+          venv-test-pypi/bin/python -c "import os, mlflow_pymc; assert mlflow_pymc.__version__ == os.environ['REF_NAME'].lstrip('v')"
 
   publish:
     environment: release
