@@ -33,9 +33,9 @@ from packaging.version import Version
 
 
 class IdataFormat(StrEnum):
-    """Inference-data formats :func:`save_idata` writes.
+    """Inference-data formats :func:`save_idata` and :func:`load_idata` accept.
 
-    The value is the format name accepted by ``autolog(idata_format=...)``;
+    The value is the ``idata_format`` argument of the save/load dispatch;
     ``suffix`` is the file suffix that selects the format in a path.
     """
 
