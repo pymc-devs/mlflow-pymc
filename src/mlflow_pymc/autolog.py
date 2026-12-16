@@ -13,8 +13,9 @@
 #   limitations under the License.
 """Autologging for PyMC sampling.
 
-Calling :func:`autolog` patches ``pm.sample`` and ``pm.find_MAP`` so every
-subsequent call logs to the active MLflow run without custom logging code.
+Calling :func:`autolog` patches ``pm.sample``, ``pm.fit``, ``pm.find_MAP`` and
+the predictive samplers so every subsequent call logs to the active MLflow run
+without custom logging code.
 
 With ``pm.sample`` patched, each call logs:
 
@@ -35,6 +36,25 @@ With ``pm.sample`` patched, each call logs:
   ``idata.attrs["mlflow_run_id"]``.
 - On failure, the traceback as an artifact before the error is re-raised, so
   failed runs stay inspectable.
+
+With ``pm.fit`` patched, each call logs:
+
+- :func:`~mlflow_pymc.log_versions`: versions of PyMC, PyTensor, ArviZ, xarray,
+  MLflow and the idata backends.
+- An ``inference_type`` tag, ``"variational"``, so runs of different kinds are
+  distinguishable in the MLflow UI.
+- :func:`~mlflow_pymc.log_model_derived_info`: types of parameters, coords,
+  model graph, etc.
+- :func:`~mlflow_pymc.log_approximation_info`: approximation class and the
+  number of variational parameters it fits.
+- :func:`~mlflow_pymc.log_elbo_history`: the ELBO history as step metrics
+  (sign-flipped from ``Approximation.hist`` so higher is better), plus the
+  ``final_elbo`` and ``max_elbo`` params.
+- With the default ``vi_draws=500``, the draws sampled from the fitted
+  approximation: the ArviZ summary, the data used in the model, and the
+  inference data as an artifact, like a ``pm.sample`` run. ``vi_draws=0``
+  skips the extra sampling pass.
+- On failure, the traceback as an artifact before the error is re-raised.
 
 With ``pm.find_MAP`` patched, each call logs
 :func:`~mlflow_pymc.log_model_derived_info`.
@@ -106,7 +126,9 @@ from mlflow.utils.autologging_utils import (
 
 from mlflow_pymc.idata import IdataFormat, _select_groups, require_zarr
 from mlflow_pymc.logging import (
+    log_approximation_info,
     log_arviz_summary,
+    log_elbo_history,
     log_inference_data,
     log_metadata,
     log_model_derived_info,
@@ -238,6 +260,11 @@ def _check_arguments_first(autolog_fn: Callable) -> Callable:
         _check_idata_format(
             bound.arguments["idata_format"], preflight=not bound.arguments["disable"]
         )
+        vi_draws = bound.arguments["vi_draws"]
+        if not isinstance(vi_draws, int) or isinstance(vi_draws, bool) or vi_draws < 0:
+            raise ValueError(
+                f"vi_draws must be a non-negative integer, got {vi_draws!r}."
+            )
         autolog_fn(*args, **kwargs)
 
     return checked
@@ -292,6 +319,7 @@ def autolog(
     sample_error_file: str | None = "sample-error.txt",
     summary_var_names: list[str] | None = None,
     arviz_summary_kwargs: dict | None = None,
+    vi_draws: int = 500,
     idata_format: IdataFormat | str = IdataFormat.NETCDF,
     disable: bool = False,
     silent: bool = False,
@@ -299,9 +327,10 @@ def autolog(
     """Autologging support for PyMC models.
 
     Includes logging of sampler diagnostics, model information, data used in the
-    model, and the inference data upon sampling with ``pm.sample``, plus the
-    predictive draws upon calls to ``pm.sample_prior_predictive`` and
-    ``pm.sample_posterior_predictive``.
+    model, and the inference data upon sampling with ``pm.sample``, the ELBO
+    history and posterior draws of the approximation upon fitting with
+    ``pm.fit``, and the predictive draws upon calls to
+    ``pm.sample_prior_predictive`` and ``pm.sample_posterior_predictive``.
 
     For more information about MLflow, see
     https://mlflow.org/docs/latest/python_api/mlflow.html
@@ -325,6 +354,11 @@ def autolog(
         ``convergence_metrics=False`` here to skip the run-level convergence
         metrics (``rhat_max``, ``ess_bulk_min``, ``ess_tail_min``) logged
         alongside the summary by default.
+    vi_draws : int, optional
+        Number of draws to sample from the approximation returned by
+        ``pm.fit``, so a variational run leaves a posterior comparable to
+        a ``pm.sample`` run. Default is 500. ``0`` skips the extra
+        sampling pass; the ELBO history is logged either way.
     idata_format : {"netcdf", "zarr"}, optional
         Format of the inference-data artifact logged by the ``pm.sample`` patch:
         ``"netcdf"`` writes ``idata.nc``, ``"zarr"`` writes the directory
@@ -362,7 +396,8 @@ def autolog(
     Raises
     ------
     ValueError
-        If ``idata_format`` is not ``"netcdf"`` or ``"zarr"``.
+        If ``idata_format`` is not ``"netcdf"`` or ``"zarr"``, or if
+        ``vi_draws`` is not a non-negative integer.
     ImportError
         If ``idata_format="zarr"`` and ``zarr`` is missing or xarray is older
         than the floor of the ``zarr`` extra.
@@ -446,6 +481,59 @@ def autolog(
         return _autolog_wrapper(dispatch)
 
     pm.sample = patch_sample(_without_autolog_wrappers(pm.sample))
+
+    def patch_fit(fit: Callable) -> Callable:
+        @wraps(fit)
+        def new_fit(*args, **kwargs):
+            log_versions()
+
+            model = pm.modelcontext(kwargs.get("model"))
+
+            mlflow.set_tag("inference_type", "variational")
+
+            if log_model_info:
+                log_model_derived_info(model)
+
+            approx = fit(*args, **kwargs)
+
+            log_approximation_info(approx)
+
+            if log_sampler_info:
+                log_elbo_history(approx)
+
+            if vi_draws:
+                idata = approx.sample(draws=vi_draws)
+                _attach_run_id(idata)
+
+                if log_sampler_info:
+                    log_arviz_summary(
+                        idata,
+                        "summary.html",
+                        var_names=summary_var_names,
+                        **arviz_summary_kwargs,
+                    )
+
+                if log_metadata_info:
+                    log_metadata(model=model, idata=idata)
+
+                log_inference_data(idata, save_file=idata_artifact)
+
+            return approx
+
+        logged: Callable = new_fit
+        if sample_error_file:
+            logged = log_error(logged, sample_error_file)
+
+        @wraps(fit)
+        def dispatch(*args, **kwargs):
+            # Outermost layer, so a disabled integration skips error logging too.
+            if autologging_is_disabled(FLAVOR_NAME):
+                return fit(*args, **kwargs)
+            return logged(*args, **kwargs)
+
+        return _autolog_wrapper(dispatch)
+
+    pm.fit = patch_fit(_without_autolog_wrappers(pm.fit))
 
     def patch_find_MAP(find_MAP):
         @wraps(find_MAP)
