@@ -47,3 +47,26 @@ jobs:
         run: uv sync --frozen --python ${{ matrix.python-version }}
       - name: Run tests
         run: uv run --frozen pytest
+
+  test-minimum-pymc:
+    # pyproject declares pymc>=6.4 but uv.lock resolves pymc 6.5, so the
+    # matrix job only exercises the 6.5 surface. Overlay the declared
+    # floor (6.4) onto a frozen 3.12 sync and run the test that pins the
+    # floor's behavior, without touching uv.lock/pyproject.toml.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Set up Python
+        run: uv python install 3.12
+      - name: Install graphviz
+        run: sudo apt-get update && sudo apt-get install -y graphviz
+      - name: Sync dependencies
+        run: uv sync --frozen --python 3.12
+      - name: Overlay pymc floor
+        run: uv pip install pymc==6.4
+      - name: Run floor test
+        run: uv run --no-sync pytest tests/test_logging.py::test_dims_censored_likelihood_type
