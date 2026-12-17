@@ -1,0 +1,32 @@
+# Auto-release: pushing a `vX.Y.Z` tag creates the GitHub release
+# with generated notes. Publishing that release triggers the PyPI
+# workflow (`.github/workflows/pypi.yml`), which builds from the tag
+# (hatch-vcs derives the package version from it) and uploads via
+# trusted publishing. Cutting a release is therefore just:
+#
+#     git tag vX.Y.Z && git push origin vX.Y.Z
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: create GitHub release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Create release with generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" --title "$TAG" --generate-notes

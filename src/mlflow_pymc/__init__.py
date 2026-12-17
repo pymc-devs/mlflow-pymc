@@ -13,6 +13,8 @@
 #   limitations under the License.
 """MLflow logging utilities for PyMC models."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 from mlflow_pymc.autolog import autolog, log_error
 from mlflow_pymc.callbacks import create_log_callback, create_nutpie_log_callback
 from mlflow_pymc.idata import load_idata, save_idata
@@ -30,7 +32,10 @@ from mlflow_pymc.logging import (
     log_versions,
 )
 
-__version__ = "0.0.1"
+try:
+    __version__ = version("mlflow-pymc")
+except PackageNotFoundError:  # source tree without installed metadata
+    __version__ = "0.0.0+unknown"
 
 __all__ = [
     "DataTreeDataset",
