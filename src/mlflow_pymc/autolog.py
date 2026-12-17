@@ -39,6 +39,15 @@ With ``pm.sample`` patched, each call logs:
 With ``pm.find_MAP`` patched, each call logs
 :func:`~mlflow_pymc.log_model_derived_info`.
 
+With ``pm.sample_prior_predictive`` and ``pm.sample_posterior_predictive``
+patched, each call logs the predictive draws as an artifact, so they sit in
+the run next to the main trace: ``prior_predictive.nc`` holding only the
+``prior`` and ``prior_predictive`` groups, and ``posterior_predictive.nc``
+holding only the ``posterior_predictive`` group. Both are stamped with
+``attrs["mlflow_run_id"]`` like the main trace, and both follow the
+``idata_format`` of the ``pm.sample`` patch. A result that is not a
+``DataTree`` is returned without logging anything.
+
 Live tracking during sampling is opt-in: pass
 ``callback=mlflow_pymc.create_log_callback(...)`` to ``pm.sample`` (or
 ``progress_callback=mlflow_pymc.create_nutpie_log_callback(...)`` to
@@ -95,7 +104,7 @@ from mlflow.utils.autologging_utils import (
     autologging_is_disabled,
 )
 
-from mlflow_pymc.idata import IdataFormat, require_zarr
+from mlflow_pymc.idata import IdataFormat, _select_groups, require_zarr
 from mlflow_pymc.logging import (
     log_arviz_summary,
     log_inference_data,
@@ -181,6 +190,23 @@ def _without_autolog_wrappers(func: Callable) -> Callable:
 def _idata_artifact_name(idata_format: IdataFormat | str) -> str:
     """Artifact name under which ``autolog`` stores the inference data."""
     return f"idata{IdataFormat(idata_format).suffix}"
+
+
+def _predictive_artifact_name(kind: str, idata_format: IdataFormat | str) -> str:
+    """Artifact name under which ``autolog`` stores a predictive result."""
+    return f"{kind}{IdataFormat(idata_format).suffix}"
+
+
+def _log_predictive(result: Any, artifact: str, groups: list[str]) -> None:
+    """Log a predictive result as an artifact holding only ``groups``.
+
+    No-op when the result is not a ``DataTree``, so callables that do not
+    follow the current PyMC return type are left alone.
+    """
+    if not isinstance(result, xr.DataTree):
+        return
+    _attach_run_id(result)
+    log_inference_data(_select_groups(result, groups), save_file=artifact)
 
 
 def _check_idata_format(idata_format: IdataFormat | str, *, preflight: bool) -> None:
@@ -273,7 +299,9 @@ def autolog(
     """Autologging support for PyMC models.
 
     Includes logging of sampler diagnostics, model information, data used in the
-    model, and the inference data upon sampling with ``pm.sample``.
+    model, and the inference data upon sampling with ``pm.sample``, plus the
+    predictive draws upon calls to ``pm.sample_prior_predictive`` and
+    ``pm.sample_posterior_predictive``.
 
     For more information about MLflow, see
     https://mlflow.org/docs/latest/python_api/mlflow.html
@@ -434,3 +462,29 @@ def autolog(
         return _autolog_wrapper(new_find_MAP)
 
     pm.find_MAP = patch_find_MAP(_without_autolog_wrappers(pm.find_MAP))
+
+    def patch_predictive(
+        predictive: Callable, artifact: str, groups: list[str]
+    ) -> Callable:
+        @wraps(predictive)
+        def dispatch(*args, **kwargs):
+            # Outermost layer, so a disabled integration skips logging too.
+            if autologging_is_disabled(FLAVOR_NAME):
+                return predictive(*args, **kwargs)
+
+            result = predictive(*args, **kwargs)
+            _log_predictive(result, artifact, groups)
+            return result
+
+        return _autolog_wrapper(dispatch)
+
+    pm.sample_prior_predictive = patch_predictive(
+        _without_autolog_wrappers(pm.sample_prior_predictive),
+        artifact=_predictive_artifact_name("prior_predictive", idata_format),
+        groups=["prior", "prior_predictive"],
+    )
+    pm.sample_posterior_predictive = patch_predictive(
+        _without_autolog_wrappers(pm.sample_posterior_predictive),
+        artifact=_predictive_artifact_name("posterior_predictive", idata_format),
+        groups=["posterior_predictive"],
+    )
