@@ -65,6 +65,7 @@ import json
 import logging
 import os
 import tempfile
+import time
 from collections.abc import Sequence
 from importlib import metadata
 from pathlib import Path
@@ -86,6 +87,8 @@ except ImportError:  # pragma: no cover
 from mlflow.data.code_dataset_source import CodeDatasetSource
 from mlflow.data.dataset import Dataset
 from mlflow.data.schema import TensorDatasetSchema
+from mlflow.entities import Metric
+from mlflow.tracking import MlflowClient
 from mlflow.tracking.context.registry import resolve_tags
 from mlflow.types.schema import Schema, TensorSpec
 from packaging import version
@@ -592,8 +595,13 @@ def log_elbo_history(approx: Any) -> None:
     if not elbo:
         return
 
-    for step, value in enumerate(elbo):
-        mlflow.log_metric("elbo", value, step=step)
+    # One batched call: a long fit records one metric per iteration, so
+    # the per-step loop would issue thousands of requests.
+    timestamp = int(time.time() * 1000)
+    metrics = [
+        Metric("elbo", value, timestamp, step) for step, value in enumerate(elbo)
+    ]
+    MlflowClient().log_batch(mlflow.active_run().info.run_id, metrics)
 
     mlflow.log_param("final_elbo", elbo[-1])
     mlflow.log_param("max_elbo", max(elbo))
@@ -613,7 +621,7 @@ def log_approximation_info(approx: Any) -> None:
 
     """
     mlflow.log_param("approximation_class", type(approx).__name__)
-    mlflow.log_param("n_free_params", len(approx.params))
+    mlflow.log_param("n_free_params", int(approx.ndim))
 
 
 def log_inference_data(
