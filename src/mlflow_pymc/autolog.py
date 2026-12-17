@@ -36,6 +36,11 @@ With ``pm.sample`` patched, each call logs:
 - On failure, the traceback as an artifact before the error is re-raised, so
   failed runs stay inspectable.
 
+A ``pm.sample`` result that is not a ``DataTree`` (``return_inferencedata=False``
+returns a ``MultiTrace``) is returned unchanged: the model-level logging above
+still happens, but no DataTree-specific logging (run stamp, diagnostics,
+inference-data artifact) runs for it.
+
 With ``pm.find_MAP`` patched, each call logs
 :func:`~mlflow_pymc.log_model_derived_info`.
 
@@ -273,7 +278,10 @@ def autolog(
     """Autologging support for PyMC models.
 
     Includes logging of sampler diagnostics, model information, data used in the
-    model, and the inference data upon sampling with ``pm.sample``.
+    model, and the inference data upon sampling with ``pm.sample``. A
+    ``pm.sample`` result that is not a ``DataTree``, such as the ``MultiTrace``
+    returned with ``return_inferencedata=False``, is returned without
+    DataTree-specific logging.
 
     For more information about MLflow, see
     https://mlflow.org/docs/latest/python_api/mlflow.html
@@ -382,6 +390,11 @@ def autolog(
                 log_model_derived_info(model)
 
             idata = sample(*args, **kwargs)
+            if not isinstance(idata, xr.DataTree):
+                # Non-DataTree results (MultiTrace with
+                # ``return_inferencedata=False``) have nothing to stamp or
+                # serialize; return them without DataTree-specific logging.
+                return idata
             _attach_run_id(idata)
             _log_nuts_sampler(idata, requested_nuts_sampler)
 
