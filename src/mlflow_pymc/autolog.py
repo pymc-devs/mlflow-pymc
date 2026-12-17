@@ -487,7 +487,13 @@ def autolog(
         def new_fit(*args, **kwargs):
             log_versions()
 
-            model = pm.modelcontext(kwargs.get("model"))
+            model_arg = kwargs.get("model")
+            if model_arg is None and args:
+                # ``pm.fit`` accepts its keyword arguments positionally.
+                bound = inspect.signature(fit).bind(*args, **kwargs)
+                bound.apply_defaults()
+                model_arg = bound.arguments.get("model")
+            model = pm.modelcontext(model_arg)
 
             mlflow.set_tag("inference_type", "variational")
 

@@ -607,12 +607,13 @@ class FakeApprox:
     """A ``pm.fit`` result with an ELBO history and a canned posterior.
 
     Mirrors the ``Approximation`` surface the variational logging reads:
-    ``hist`` (the loss), ``params`` and ``sample(draws=...)``. No real
-    fitting happens and the draws are never asserted on.
+    ``hist`` (the loss), ``ndim``, ``params`` and ``sample(draws=...)``.
+    No real fitting happens and the draws are never asserted on.
     """
 
     def __init__(self, hist: list[float]) -> None:
         self.hist = np.asarray(hist)
+        self.ndim = 4
         self.params = [object(), object()]
         self.sample_calls: list[int] = []
 
@@ -627,9 +628,14 @@ class FakeApprox:
 
 
 def fit_stub(approx: FakeApprox) -> Callable:
-    """A ``pm.fit`` replacement returning the given approximation."""
+    """A ``pm.fit`` replacement returning the given approximation.
 
-    def stub(*args, **kwargs):
+    The signature mirrors ``pm.fit`` so the wrapper's positional binding
+    (``fit`` accepts its keyword arguments positionally) has something
+    to bind against.
+    """
+
+    def stub(n=10000, method="advi", model=None, **kwargs):
         return approx
 
     return stub
@@ -656,7 +662,9 @@ def test_autolog_variational_fit(model_with_likelihood) -> None:
 
     assert tags == {"inference_type": "variational"}
     assert params["approximation_class"] == "FakeApprox"
-    assert params["n_free_params"] == "2"
+    # The latent dimension count, not the (always two-element) list of
+    # PyTensor shared variables behind the approximation.
+    assert params["n_free_params"] == "4"
     # hist is the loss (negative ELBO); the sign-flipped history is
     # (-3.0, -1.0, -2.0), so the final value and the max differ.
     assert params["final_elbo"] == "-2.0"
@@ -678,6 +686,22 @@ def test_autolog_variational_fit(model_with_likelihood) -> None:
         "model_repr.txt",
         "summary.html",
     ]
+
+
+def test_autolog_variational_fit_positional_model(model_with_likelihood) -> None:
+    """A positional ``pm.fit(3, "advi", model)`` call still finds the model."""
+    approx = FakeApprox(hist=[1.0])
+    pm.fit = fit_stub(approx)
+    autolog()
+    mlflow.set_experiment("mlflow-pymc-test-suite-variational-positional")
+
+    with mlflow.start_run() as run:
+        pm.fit(3, "advi", model_with_likelihood)
+
+    _, params, _, tags, _ = get_run_data(run.info.run_id)
+
+    assert tags == {"inference_type": "variational"}
+    assert params["approximation_class"] == "FakeApprox"
 
 
 def test_autolog_variational_fit_vi_draws_zero(model_with_likelihood) -> None:
