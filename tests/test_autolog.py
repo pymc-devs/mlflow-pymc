@@ -105,6 +105,7 @@ def autolog_patched() -> Iterator[None]:
     """
     original = (
         pm.sample,
+        pm.fit,
         pm.find_MAP,
         pm.sample_prior_predictive,
         pm.sample_posterior_predictive,
@@ -114,8 +115,8 @@ def autolog_patched() -> Iterator[None]:
 
     yield
 
-    pm.sample, pm.find_MAP = original[:2]
-    pm.sample_prior_predictive, pm.sample_posterior_predictive = original[2:]
+    pm.sample, pm.fit, pm.find_MAP = original[:3]
+    pm.sample_prior_predictive, pm.sample_posterior_predictive = original[3:]
 
 
 def mock_sample(**sample_stats_creators) -> partial:
@@ -600,6 +601,135 @@ def test_autolog_disable_skips_predictive_logging() -> None:
 
     assert len(calls) == 1
     assert get_run_data(run.info.run_id).artifacts == []
+
+
+class FakeApprox:
+    """A ``pm.fit`` result with an ELBO history and a canned posterior.
+
+    Mirrors the ``Approximation`` surface the variational logging reads:
+    ``hist`` (the loss), ``ndim``, ``params`` and ``sample(draws=...)``.
+    No real fitting happens and the draws are never asserted on.
+    """
+
+    def __init__(self, hist: list[float]) -> None:
+        self.hist = np.asarray(hist)
+        self.ndim = 4
+        self.params = [object(), object()]
+        self.sample_calls: list[int] = []
+
+    def sample(self, draws: int) -> xr.DataTree:
+        self.sample_calls.append(draws)
+        return xr.DataTree.from_dict(
+            {
+                "posterior": predictive_dataset("mu"),
+                "observed_data": predictive_dataset("observed"),
+            }
+        )
+
+
+def fit_stub(approx: FakeApprox) -> Callable:
+    """A ``pm.fit`` replacement returning the given approximation.
+
+    The signature mirrors ``pm.fit`` so the wrapper's positional binding
+    (``fit`` accepts its keyword arguments positionally) has something
+    to bind against.
+    """
+
+    def stub(n=10000, method="advi", model=None, **kwargs):
+        return approx
+
+    return stub
+
+
+def test_autolog_variational_fit(model_with_likelihood) -> None:
+    """A ``pm.fit`` run logs the ELBO history and a sampled posterior.
+
+    The approximation is a stub; the fit never happens. The ELBO check
+    exercises the sign flip: the stub ``hist`` holds the loss, so the
+    logged metric is its negation.
+    """
+    approx = FakeApprox(hist=[3.0, 1.0, 2.0])
+    pm.fit = fit_stub(approx)
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-variational")
+
+    with mlflow.start_run() as run:
+        returned = pm.fit(n=3, model=model_with_likelihood)
+
+    assert returned is approx
+
+    _, params, _, tags, artifacts = get_run_data(run.info.run_id)
+
+    assert tags == {"inference_type": "variational"}
+    assert params["approximation_class"] == "FakeApprox"
+    # The latent dimension count, not the (always two-element) list of
+    # PyTensor shared variables behind the approximation.
+    assert params["n_free_params"] == "4"
+    # hist is the loss (negative ELBO); the sign-flipped history is
+    # (-3.0, -1.0, -2.0), so the final value and the max differ.
+    assert params["final_elbo"] == "-2.0"
+    assert params["max_elbo"] == "-1.0"
+
+    history = MlflowClient().get_metric_history(run.info.run_id, "elbo")
+    assert [(metric.step, metric.value) for metric in history] == [
+        (0, -3.0),
+        (1, -1.0),
+        (2, -2.0),
+    ]
+
+    # Default vi_draws: the draws come from the fitted approximation.
+    assert approx.sample_calls == [500]
+    assert artifacts == [
+        "coords.json",
+        "idata.nc",
+        "model_graph.pdf",
+        "model_repr.txt",
+        "summary.html",
+    ]
+
+
+def test_autolog_variational_fit_positional_model(model_with_likelihood) -> None:
+    """A positional ``pm.fit(3, "advi", model)`` call still finds the model."""
+    approx = FakeApprox(hist=[1.0])
+    pm.fit = fit_stub(approx)
+    autolog()
+    mlflow.set_experiment("mlflow-pymc-test-suite-variational-positional")
+
+    with mlflow.start_run() as run:
+        pm.fit(3, "advi", model_with_likelihood)
+
+    _, params, _, tags, _ = get_run_data(run.info.run_id)
+
+    assert tags == {"inference_type": "variational"}
+    assert params["approximation_class"] == "FakeApprox"
+
+
+def test_autolog_variational_fit_vi_draws_zero(model_with_likelihood) -> None:
+    """``vi_draws=0`` skips the posterior pass, not the ELBO history."""
+    approx = FakeApprox(hist=[2.0])
+    pm.fit = fit_stub(approx)
+    autolog(vi_draws=0)  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-variational-no-draws")
+
+    with mlflow.start_run() as run:
+        pm.fit(n=1, model=model_with_likelihood)
+
+    _, params, metrics, _, artifacts = get_run_data(run.info.run_id)
+
+    assert approx.sample_calls == []
+    assert params["final_elbo"] == "-2.0"
+    assert params["max_elbo"] == "-2.0"
+    assert metrics["elbo"] == -2.0
+    assert artifacts == ["coords.json", "model_graph.pdf", "model_repr.txt"]
+
+
+def test_autolog_rejects_negative_vi_draws() -> None:
+    before = (pm.sample, pm.fit, pm.find_MAP)
+
+    with pytest.raises(ValueError, match="vi_draws"):
+        autolog(vi_draws=-1)
+
+    assert (pm.sample, pm.fit, pm.find_MAP) == before
 
 
 def test_log_error() -> None:
