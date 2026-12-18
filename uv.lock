@@ -1792,6 +1792,11 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+docs = [
+    { name = "pymc-sphinx-theme" },
+    { name = "sphinx", version = "9.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
+    { name = "sphinx", version = "9.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.13'" },
+]
 zarr = [
     { name = "xarray" },
     { name = "zarr" },
@@ -1825,10 +1830,12 @@ requires-dist = [
     { name = "h5py", specifier = ">=3.16.0" },
     { name = "mlflow", specifier = ">=2.11.0" },
     { name = "pymc", specifier = ">=6.4" },
+    { name = "pymc-sphinx-theme", marker = "extra == 'docs'", specifier = ">=0.16,<1.0" },
+    { name = "sphinx", marker = "extra == 'docs'", specifier = ">=4.0,<10.0" },
     { name = "xarray", marker = "extra == 'zarr'", specifier = ">=2025.6.0" },
     { name = "zarr", marker = "extra == 'zarr'", specifier = ">=3.0.8" },
 ]
-provides-extras = ["zarr"]
+provides-extras = ["zarr", "docs"]
 
 [package.metadata.requires-dev]
 dev = [
