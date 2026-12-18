@@ -43,6 +43,10 @@ dependencies = [
 [project.optional-dependencies]
 # DataTree.to_zarr needs xarray>=2025.6.0 to write zarr-python 3 stores.
 zarr = ["zarr>=3.0.8", "xarray>=2025.6.0"]
+# Alias of the docs dependency group below: Read the Docs installs with
+# pip, which reads extras but not dependency groups (PEP 735). Keep the
+# two lists in sync.
+docs = ["pymc-sphinx-theme>=0.16,<1.0", "sphinx>=4.0,<10.0"]
 
 [dependency-groups]
 dev = [

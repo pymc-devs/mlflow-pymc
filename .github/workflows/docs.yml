@@ -8,6 +8,9 @@ on:
     paths:
       - "docs/**"
       - ".github/workflows/docs.yml"
+      - pyproject.toml
+      - .readthedocs.yaml
+      - uv.lock
   push:
     paths:
       - "docs/**"
