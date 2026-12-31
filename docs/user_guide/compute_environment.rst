@@ -37,36 +37,44 @@ following snippet is copy-paste; put it next to the sampling call::
     import mlflow
     import psutil
 
-    tags = {
-        "cpu_model": platform.processor(),
-        "cpu_cores_physical": str(psutil.cpu_count(logical=False)),
-        "cpu_cores_logical": str(psutil.cpu_count(logical=True)),
-        "total_ram_gb": str(round(psutil.virtual_memory().total / 1e9, 1)),
-    }
+    # Open the run explicitly and put the sampling call in the same
+    # context; otherwise set_tags would create an implicit run that the
+    # sampling call may not reuse.
+    with mlflow.start_run():
+        tags = {
+            "cpu_model": platform.processor(),
+            "cpu_cores_physical": str(psutil.cpu_count(logical=False)),
+            "cpu_cores_logical": str(psutil.cpu_count(logical=True)),
+            "total_ram_gb": str(round(psutil.virtual_memory().total / 1e9, 1)),
+        }
 
-    # GPU identity is optional: only attempt it when an NVIDIA GPU and
-    # pynvml are present.
-    try:
-        import pynvml
+        # GPU identity is optional: only attempt it when an NVIDIA GPU and
+        # pynvml are present.
+        try:
+            import pynvml
 
-        pynvml.nvmlInit()
-        handle = pynvml.nvmlDeviceGetHandleByIndex(0)
-        name = pynvml.nvmlDeviceGetName(handle)
-        gpu_name = name.decode() if isinstance(name, bytes) else name
-        memory = pynvml.nvmlDeviceGetMemoryInfo(handle)
-        driver = pynvml.nvmlSystemGetDriverVersion()
-        driver = driver.decode() if isinstance(driver, bytes) else driver
-        tags.update(
-            {
-                "gpu_model": gpu_name,
-                "gpu_total_memory_gb": str(round(memory.total / 1e9, 1)),
-                "nvidia_driver": driver,
-            }
-        )
-    except Exception:  # noqa: BLE001, S110 -- any GPU introspection miss
-        pass
+            pynvml.nvmlInit()
+            handle = pynvml.nvmlDeviceGetHandleByIndex(0)
+            name = pynvml.nvmlDeviceGetName(handle)
+            gpu_name = name.decode() if isinstance(name, bytes) else name
+            memory = pynvml.nvmlDeviceGetMemoryInfo(handle)
+            driver = pynvml.nvmlSystemGetDriverVersion()
+            driver = driver.decode() if isinstance(driver, bytes) else driver
+            tags.update(
+                {
+                    "gpu_model": gpu_name,
+                    "gpu_total_memory_gb": str(round(memory.total / 1e9, 1)),
+                    "nvidia_driver": driver,
+                }
+            )
+        except Exception:  # noqa: BLE001, S110 -- any GPU introspection miss
+            pass
 
-    mlflow.set_tags(tags)
+        mlflow.set_tags(tags)
+
+        # Your sampling call goes here, inside the same context, so the
+        # tags and the sampling land on the same run:
+        #   idata = pm.sample(draws=1000, tune=1000, chains=4)
 
 ``mlflow.set_tags`` writes run-level tags; pass the same dict to
 ``mlflow.log_params`` instead if you prefer the Parameters table in the
@@ -81,12 +89,11 @@ The PyMC-specific layers are covered by :func:`~mlflow_pymc.autolog`,
 which no other package can know about:
 
 - The PyMC, PyTensor, ArviZ, xarray, and MLflow versions are logged as
-  tags, so compile-stack drift is visible next to the compute
+  parameters, so compile-stack drift is visible next to the compute
   environment.
 - The effective ``nuts_sampler`` is logged as a parameter (and as
   ``requested_nuts_sampler`` when it differs from the requested one),
-  so every run knows which backend actually sampled, including the
-  device nutpie ran on.
+  so every run knows which backend actually sampled.
 
 The layers map like this:
 
