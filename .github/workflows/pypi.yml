@@ -1,5 +1,12 @@
 # PyPI publishing for mlflow-pymc.
 #
+# Publishing is triggered directly by a `vX.Y.Z` tag push (the same
+# push that the release workflow acts on): a GitHub release created
+# with the default GITHUB_TOKEN does not trigger the `release`
+# event in other workflows, so the tag push is the single event
+# everything acts on. hatch-vcs derives the package version from the
+# tag, and uploads use trusted publishing.
+#
 # One-time manual setup required before the first release (trusted
 # publishing does not use API tokens or secrets): a PyPI admin of the
 # pymc-devs organization must register a GitHub pending publisher for
@@ -14,8 +21,8 @@ on:
     branches: [main]
   push:
     branches: [main]
-  release:
-    types: [published]
+    tags:
+      - "v[0-9]*"
 
 permissions:
   contents: read
@@ -26,6 +33,7 @@ concurrency:
 
 jobs:
   changes:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -101,12 +109,13 @@ jobs:
         run: exit 1
 
   test:
+    environment: release
     permissions:
       id-token: write
     name: upload to test PyPI
     needs: [build]
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' && github.event.action == 'published'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
@@ -135,7 +144,7 @@ jobs:
     name: upload release to PyPI
     needs: [build, test]
     runs-on: ubuntu-latest
-    if: github.event_name == 'release' && github.event.action == 'published'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/download-artifact@v8.0.2
         with:
