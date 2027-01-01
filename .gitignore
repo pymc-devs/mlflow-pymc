@@ -11,6 +11,10 @@ build/
 .pytest_cache/
 .ruff_cache/
 
+# Sphinx docs
+
+docs/_build/
+
 # Local test runs
 mlflow.db
 mlruns.db
