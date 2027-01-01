@@ -599,6 +599,54 @@ def test_autolog_posterior_predictive_logs_only_the_predictive_group(
     )
 
 
+@pytest.mark.parametrize("idata_format", ["netcdf", "zarr"])
+def test_autolog_posterior_predictive_predictions_true_gets_its_own_artifact(
+    idata_format,
+) -> None:
+    """Out-of-sample ``predictions=True`` draws land in a ``predictions`` artifact."""
+    pm.sample_posterior_predictive = predictive_stub(
+        {"predictions": predictive_dataset("obs")}
+    )
+    autolog(idata_format=idata_format)  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-predictions-artifact")
+
+    with mlflow.start_run() as run:
+        result = pm.sample_posterior_predictive(predictions=True)
+
+    fmt = IdataFormat(idata_format)
+    assert_predictive_artifact(
+        run,
+        f"predictions{fmt.suffix}",
+        expected_groups={"predictions"},
+    )
+    assert result.attrs["mlflow_run_id"] == run.info.run_id
+
+
+def test_autolog_predictive_without_an_active_run_stamps_the_implicit_run() -> None:
+    """With no active run, the artifact and its stamp land in the same run."""
+    pm.sample_prior_predictive = predictive_stub(
+        {"prior": predictive_dataset("mu"), "prior_predictive": predictive_dataset()}
+    )
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-predictive-no-run")
+
+    try:
+        assert mlflow.active_run() is None
+        result = pm.sample_prior_predictive()
+
+        # The predictive call started a run implicitly and logged into it.
+        run = mlflow.active_run()
+        assert run is not None
+        assert_predictive_artifact(
+            run,
+            "prior_predictive.nc",
+            expected_groups={"prior", "prior_predictive"},
+        )
+        assert result.attrs["mlflow_run_id"] == run.info.run_id
+    finally:
+        mlflow.end_run()
+
+
 def test_autolog_predictive_ignores_non_datatree_results() -> None:
     """A result that is not a ``DataTree`` is returned without logging."""
 
