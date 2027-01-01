@@ -1,10 +1,10 @@
 [build-system]
 build-backend = "hatchling.build"
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 
 [project]
 name = "mlflow-pymc"
-version = "0.0.1"
+dynamic = ["version"]  # version comes from git tags via hatch-vcs
 description = "MLflow autologging for PyMC models"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -62,6 +62,12 @@ examples = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mlflow_pymc"]
+
+[tool.hatch.version]
+source = "vcs"
+
+[tool.hatch.build.hooks.vcs]
+version-file = "_version.py"
 
 [tool.ruff]
 src = ["src"]

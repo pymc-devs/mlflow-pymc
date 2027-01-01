@@ -1695,7 +1695,6 @@ wheels = [
 
 [[package]]
 name = "mlflow-pymc"
-version = "0.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "arviz" },
