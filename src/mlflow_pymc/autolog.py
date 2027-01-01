@@ -138,6 +138,7 @@ Examples
 """
 
 import inspect
+import sys
 import tempfile
 import traceback
 import weakref
@@ -682,7 +683,15 @@ def autolog(
         def new_fitter(*args, **kwargs):
             log_versions()
 
-            model = pm.modelcontext(kwargs.get("model"))
+            model_arg = kwargs.get("model")
+            if model_arg is None and args:
+                # ``fit_dadvi`` and ``fit_pathfinder`` accept their keyword
+                # arguments positionally: bind against the fitter signature
+                # so a positional call works outside a model context too.
+                bound = inspect.signature(fitter).bind(*args, **kwargs)
+                bound.apply_defaults()
+                model_arg = bound.arguments.get("model")
+            model = pm.modelcontext(model_arg)
 
             mlflow.set_tag("inference_type", "approximate")
 
@@ -754,5 +763,13 @@ def autolog(
             setattr(inference, name, wrapper)
             if hasattr(pymc_extras, name):
                 setattr(pymc_extras, name, wrapper)
+            # ``pmx.fit`` imports ``fit_laplace`` and ``fit_pathfinder`` from
+            # the subpackages they are defined in, so patch that module too
+            # or those routes bypass autologging entirely.
+            home = getattr(original, "__module__", None)
+            if home and home.startswith("pymc_extras."):
+                module = sys.modules.get(home)
+                if module is not None and getattr(module, name, None) is original:
+                    setattr(module, name, wrapper)
 
     patch_pymc_extras()

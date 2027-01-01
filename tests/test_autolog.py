@@ -918,6 +918,57 @@ def test_autolog_approximate_fitter(model_with_likelihood, monkeypatch) -> None:
     assert result.attrs["mlflow_run_id"] == run.info.run_id
 
 
+def test_autolog_approximate_fitter_accepts_a_positional_model(
+    model_with_likelihood, monkeypatch
+) -> None:
+    """A positional model call reaches the wrapper outside a model context."""
+    result = approximate_idata()
+
+    def stub(model=None, **kwargs):
+        return result
+
+    package = install_stub_pymc_extras(monkeypatch, fit_dadvi=stub)
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-approximate-positional")
+
+    with mlflow.start_run() as run:
+        returned = package.fit_dadvi(model_with_likelihood)
+
+    assert returned is result
+    assert get_run_data(run.info.run_id).tags == {"inference_type": "approximate"}
+
+
+def test_autolog_approximate_fitter_wraps_its_defining_submodule(
+    model_with_likelihood, monkeypatch
+) -> None:
+    """pmx.fit imports fit_laplace from the submodule: that route logs too."""
+    result = approximate_idata()
+
+    def stub(model=None, **kwargs):
+        return result
+
+    # Real fitters are defined in subpackages like
+    # ``pymc_extras.inference.laplace_approx``, which ``pmx.fit`` imports
+    # them from: fake that route with the stub's ``__module__`` pointed there.
+    stub.__module__ = "pymc_extras.inference.laplace_approx"
+    submodule = types.ModuleType("pymc_extras.inference.laplace_approx")
+    setattr(submodule, "fit_laplace", stub)
+    package = install_stub_pymc_extras(monkeypatch, fit_laplace=stub)
+    package.inference.laplace_approx = submodule
+    monkeypatch.setitem(sys.modules, "pymc_extras.inference.laplace_approx", submodule)
+
+    autolog()  # wraps the stub everywhere it sits
+    mlflow.set_experiment("mlflow-pymc-test-suite-approximate-submodule")
+
+    with mlflow.start_run() as run:
+        returned = submodule.fit_laplace(model=model_with_likelihood)
+
+    assert returned is result
+    assert get_run_data(run.info.run_id).tags == {"inference_type": "approximate"}
+    # The submodule route reaches the same wrapper as the package routes.
+    assert submodule.fit_laplace is package.inference.fit_laplace
+
+
 def test_autolog_approximate_fitters_do_not_stack(monkeypatch) -> None:
     def stub(*args, **kwargs):
         return approximate_idata()
