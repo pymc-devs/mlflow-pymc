@@ -918,6 +918,49 @@ def test_autolog_approximate_fitter(model_with_likelihood, monkeypatch) -> None:
     assert result.attrs["mlflow_run_id"] == run.info.run_id
 
 
+def test_autolog_approximate_fitter_pathfinder(
+    model_with_likelihood, monkeypatch
+) -> None:
+    """fit_pathfinder logs the same provenance through its stub.
+
+    End-to-end Pathfinder coverage waits on an upstream
+    ``functools.partial(callback)`` bug in pymc-extras, so the stub
+    stands in for the real fitter.
+    """
+    result = approximate_idata()
+
+    def stub(*args, **kwargs):
+        return result
+
+    package = install_stub_pymc_extras(monkeypatch, fit_pathfinder=stub)
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-approximate-pathfinder")
+
+    with mlflow.start_run() as run:
+        returned = package.fit_pathfinder(model=model_with_likelihood)
+
+    assert returned is result
+
+    _, params, _, tags, artifacts = get_run_data(run.info.run_id)
+
+    assert tags == {"inference_type": "approximate"}
+    assert params["fitter"] == "fit_pathfinder"
+    # Both attribute routes reach the same wrapper.
+    assert package.inference.fit_pathfinder is package.fit_pathfinder
+
+    assert params["posterior_chains"] == "1"
+    assert params["optimizer_success"] == "True"
+
+    assert artifacts == [
+        "coords.json",
+        "idata.nc",
+        "model_graph.pdf",
+        "model_repr.txt",
+        "summary.html",
+    ]
+    assert result.attrs["mlflow_run_id"] == run.info.run_id
+
+
 def test_autolog_approximate_fitter_accepts_a_positional_model(
     model_with_likelihood, monkeypatch
 ) -> None:
