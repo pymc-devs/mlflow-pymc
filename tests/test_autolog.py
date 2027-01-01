@@ -331,6 +331,40 @@ def test_autolog_mock_sample_idata_loads_back(model_with_likelihood, tmp_path) -
     )
 
 
+def test_autolog_returns_non_datatree_result_unchanged(
+    model_with_likelihood, capsys
+) -> None:
+    """MultiTrace results (``return_inferencedata=False``) log nothing DataTree-y."""
+
+    class MultiTraceStub:
+        pass
+
+    trace = MultiTraceStub()
+
+    def stub_sample(*args, **kwargs):
+        return trace
+
+    pm.sample = stub_sample
+    autolog()  # wraps the stub
+    mlflow.set_experiment("mlflow-pymc-test-suite-multi-trace")
+
+    with mlflow.start_run() as run:
+        result = pm.sample(model=model_with_likelihood)
+
+    assert result is trace
+
+    _, params, _, tags, artifacts = get_run_data(run.info.run_id)
+
+    # Model-level logging still happens.
+    assert params["n_free_RVs"] == "2"
+    assert params["pymc_version"] == pm.__version__
+    assert tags == {"inference_type": "mcmc"}
+    # Nothing that only makes sense for a DataTree: no run stamp, no effective
+    # sampler, no diagnostics, summary, or inference-data artifact.
+    assert "nuts_sampler" not in params
+    assert artifacts == ["coords.json", "model_graph.pdf", "model_repr.txt"]
+
+
 def test_autolog_rejects_unknown_idata_format() -> None:
     before = (pm.sample, pm.find_MAP)
 
